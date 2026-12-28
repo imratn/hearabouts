@@ -1,0 +1,199 @@
+// The scene document: voices, clips, movement and room. No audio or page code here,
+// so all of it can be tested in Node.
+import { MATERIALS } from './engine.js';
+
+export const RATE = 48000;
+export const MAX_TRACKS = 16;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+export const uid = () => Math.random().toString(36).slice(2, 10);
+
+export const PRESETS = {
+  living:    { name: 'Living room', w: 7, d: 6, h: 2.7, walls: 'plaster', floor: 'wood', ceiling: 'plaster', furnish: 0.8 },
+  bathroom:  { name: 'Bathroom', w: 3, d: 2.5, h: 2.4, walls: 'tile', floor: 'tile', ceiling: 'plaster', furnish: 0.5 },
+  classroom: { name: 'Classroom', w: 9, d: 7, h: 3, walls: 'plaster', floor: 'concrete', ceiling: 'plaster', furnish: 0.6 },
+  studio:    { name: 'Recording studio', w: 4, d: 3.5, h: 2.5, walls: 'acoustic', floor: 'carpet', ceiling: 'acoustic', furnish: 0.3 },
+  hall:      { name: 'Hall', w: 22, d: 15, h: 8, walls: 'plaster', floor: 'wood', ceiling: 'plaster', furnish: 0.5 },
+  church:    { name: 'Stone church', w: 36, d: 18, h: 14, walls: 'brick', floor: 'tile', ceiling: 'wood', furnish: 0.5 },
+  outdoors:  { name: 'Open field', w: 24, d: 16, h: 3, walls: 'plaster', floor: 'grass', ceiling: 'plaster', furnish: 0, open: true },
+};
+export const roomOf = key => { const { name, ...r } = PRESETS[key]; return { open: false, ...r }; };
+
+export const newTrack = (i, x = 2, y = 2) => ({
+  id: uid(), name: `Voice ${i + 1}`, color: i % 8, gain: 1, mute: false, solo: false, x, y, z: 1.6, f: 0, keys: [], clips: [],
+});
+export const FORMATS = ['hearabouts', 'voice-studio']; // the second is the name used before the first release
+export const newProject = () => ({
+  format: 'hearabouts', version: 1, name: 'Untitled scene', preset: 'living', room: roomOf('living'), volume: 1.5, detail: 'auto',
+  ear: { x: 3.5, y: 2.4, z: 1.6, f: 0, keys: [] }, tracks: [newTrack(0, 5, 4)],
+});
+
+// ---------- Movement ----------
+const turn = (a, b, k) => { const d = ((((b - a) % 360) + 540) % 360) - 180; return (((a + d * k) % 360) + 360) % 360; };
+
+/** Where something is at time t. Holds still before its first point and after its last. */
+export function poseAt(who, t) {
+  const k = who.keys;
+  if (!k.length) return { x: who.x, y: who.y, f: who.f };
+  if (t <= k[0].t) return { x: k[0].x, y: k[0].y, f: k[0].f };
+  let lo = 0, hi = k.length - 1;
+  if (t >= k[hi].t) return { x: k[hi].x, y: k[hi].y, f: k[hi].f };
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (k[m].t <= t) lo = m; else hi = m; }
+  const a = k[lo], b = k[hi], u = (t - a.t) / (b.t - a.t || 1);
+  return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, f: turn(a.f, b.f, u) };
+}
+
+/** Drops points that a straight, steady walk between their neighbours already covers. */
+export function simplify(keys, metres = 0.08, degrees = 4) {
+  if (keys.length < 3) return keys.slice();
+  const keep = new Set([0, keys.length - 1]), stack = [[0, keys.length - 1]];
+  while (stack.length) {
+    const [i, j] = stack.pop(), a = keys[i], b = keys[j]; let worst = 1, at = -1;
+    for (let m = i + 1; m < j; m++) {
+      const u = (keys[m].t - a.t) / (b.t - a.t || 1), turnBy = Math.abs(((turn(a.f, b.f, u) - keys[m].f + 540) % 360) - 180);
+      const off = Math.max(Math.hypot(a.x + (b.x - a.x) * u - keys[m].x, a.y + (b.y - a.y) * u - keys[m].y) / metres, turnBy / degrees);
+      if (off > worst) { worst = off; at = m; }
+    }
+    if (at > 0) { keep.add(at); stack.push([i, at], [at, j]); }
+  }
+  return keys.filter((_, i) => keep.has(i));
+}
+
+/** Evens out a shaky hand, leaving the first and last points alone. */
+export function steady(keys, reach = 4) {
+  return keys.map((k, i) => {
+    const n = Math.min(reach, i, keys.length - 1 - i); let x = 0, y = 0;
+    for (let j = i - n; j <= i + n; j++) { x += keys[j].x; y += keys[j].y; }
+    return { ...k, x: x / (2 * n + 1), y: y / (2 * n + 1) };
+  });
+}
+
+/** Replaces whatever movement existed over the span of a new take. */
+export function mergeTake(keys, take) {
+  if (!take.length) return keys;
+  const a = take[0].t, b = take.at(-1).t;
+  return [...keys.filter(k => k.t < a - 0.001), ...simplify(take), ...keys.filter(k => k.t > b + 0.001)];
+}
+export const setKey = (keys, key) => [...keys.filter(k => Math.abs(k.t - key.t) > 0.05), key].sort((a, b) => a.t - b.t);
+
+/** Turns a drawn line into movement at an even walking speed. */
+export function pathToKeys(points, start, seconds, f = 0) {
+  const at = [0];
+  for (let i = 1; i < points.length; i++) at.push(at[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+  const total = at.at(-1) || 1;
+  return simplify(points.map((p, i) => ({ t: start + (at[i] / total) * seconds, x: p.x, y: p.y, f })));
+}
+
+// ---------- Clips ----------
+export const clipLength = c => c.out - c.in;
+export const clipEnd = c => c.start + clipLength(c);
+export const projectEnd = p => Math.max(0, ...p.tracks.flatMap(t => t.clips.map(clipEnd)));
+
+/** Loudness of a clip's fades at `t` seconds from its start. */
+export function fadeAt(c, t) {
+  const n = clipLength(c);
+  return clamp(Math.min(c.fadeIn ? t / c.fadeIn : 1, c.fadeOut ? (n - t) / c.fadeOut : 1), 0, 1);
+}
+export function splitClip(c, t) {
+  const at = t - c.start;
+  if (at < 0.05 || at > clipLength(c) - 0.05) return null;
+  return [
+    { ...c, out: c.in + at, fadeIn: Math.min(c.fadeIn, at), fadeOut: 0 },
+    { ...c, id: uid(), start: t, in: c.in + at, fadeIn: 0, fadeOut: Math.min(c.fadeOut, clipLength(c) - at) },
+  ];
+}
+/** Moves one end of a clip to project time t, inside the sound it was cut from. */
+export function trimClip(c, side, t, soundLength) {
+  const next = { ...c };
+  if (side === 'start') {
+    const by = clamp(t - c.start, Math.max(-c.in, -c.start), clipLength(c) - 0.05);
+    next.start += by; next.in += by;
+  } else next.out = clamp(c.in + t - c.start, c.in + 0.05, soundLength);
+  const n = clipLength(next);
+  next.fadeIn = Math.min(next.fadeIn, n / 2); next.fadeOut = Math.min(next.fadeOut, n / 2);
+  return next;
+}
+
+// ---------- Listening to a recording for problems ----------
+/** Finds clipping, noise, echo and low level in raw samples, and where the sound begins and ends. */
+export function analyse(x, rate = RATE) {
+  let peak = 0, run = 0, clipped = 0;
+  for (const v of x) { const a = Math.abs(v); if (a > peak) peak = a; if (a > 0.985) { if (++run === 3) clipped++; } else run = 0; }
+  const hop = Math.round(rate / 100), n = Math.floor(x.length / hop), db = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let e = 0; for (let j = i * hop; j < (i + 1) * hop; j++) e += x[j] * x[j]; db[i] = 10 * Math.log10(e / hop + 1e-10); }
+  const sorted = Float32Array.from(db).sort(), q = p => sorted[Math.min(n - 1, Math.floor(p * n))] ?? -100;
+  const floor = q(0.05), speech = q(0.9), snr = speech - floor;
+  // Echo: a voice cannot die away faster than the room lets it, so the steepest falls reveal the room.
+  const W = 12, falls = []; // 120 ms windows
+  for (let i = 0; i + W <= n; i++) {
+    if (db[i] < speech - 25 || db[i + W - 1] < floor + 4) continue;
+    let sx = 0, sy = 0, sxy = 0, sxx = 0;
+    for (let k = 0; k < W; k++) { sx += k; sy += db[i + k]; sxy += k * db[i + k]; sxx += k * k; }
+    falls.push((W * sxy - sx * sy) / (W * sxx - sx * sx)); // dB per 10 ms
+  }
+  falls.sort((a, b) => a - b);
+  const steep = falls.length > 40 ? falls[Math.floor(falls.length * 0.03)] : 0;
+  const echo = steep < 0 ? -0.6 / steep : null;
+  const gate = Math.max(floor + 8, speech - 30);
+  let a = 0, b = n - 1; while (a < b && db[a] < gate) a++; while (b > a && db[b] < gate) b--;
+  const problems = [];
+  if (peak < 0.001) problems.push('silent');
+  else {
+    if (clipped > 2) problems.push('clipping');
+    if (peak < 0.05) problems.push('quiet');
+    if (snr < 25) problems.push('noise');
+    if (echo > 0.5) problems.push('echo');
+  }
+  return { peak, clipped, snr, echo, problems, from: Math.max(0, (a * hop) / rate - 0.08), to: Math.min(x.length / rate, ((b + 1) * hop) / rate + 0.2) };
+}
+export const ADVICE = {
+  silent: 'Nothing was heard. Check the microphone.',
+  clipping: 'The voice was too loud in places and will crackle. Move back a little or lower the input level.',
+  quiet: 'The voice was very quiet. Move closer to the microphone.',
+  noise: 'There is background noise. Turn off fans, or move closer to the microphone.',
+  echo: 'The real room can be heard in this take. Try somewhere with curtains, a bed or a full wardrobe.',
+};
+
+export function peaksOf(x, count) {
+  const out = new Float32Array(count), step = x.length / count;
+  for (let i = 0; i < count; i++) { let p = 0; for (let j = Math.floor(i * step); j < Math.floor((i + 1) * step); j++) { const a = Math.abs(x[j]); if (a > p) p = a; } out[i] = p; }
+  return out;
+}
+
+// ---------- Files ----------
+export function toBase64(x) {
+  const b = new Uint8Array(x.length * 2), v = new DataView(b.buffer);
+  for (let i = 0; i < x.length; i++) v.setInt16(i * 2, clamp(x[i], -1, 1) * 32767, true);
+  let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+  return btoa(s);
+}
+export function fromBase64(text) {
+  const s = atob(text), v = new DataView(new ArrayBuffer(s.length & ~1));
+  for (let i = 0; i < v.byteLength; i++) v.setUint8(i, s.charCodeAt(i));
+  return Float32Array.from({ length: v.byteLength / 2 }, (_, i) => v.getInt16(i * 2, true) / 32767);
+}
+
+/** Rebuilds a project from untrusted data, keeping only known fields within sane limits. */
+export function clean(raw, lengths) {
+  if (!FORMATS.includes(raw?.format) || !Array.isArray(raw.tracks)) throw new Error('not a project');
+  const num = (v, a, b, d) => (Number.isFinite(v) ? clamp(v, a, b) : d), text = (v, d) => (typeof v === 'string' && v.trim() ? v.slice(0, 80) : d);
+  const mat = (v, d) => (Object.hasOwn(MATERIALS, v) ? v : d), r = raw.room || {}, base = roomOf('living');
+  const keys = v => (Array.isArray(v) ? v : []).slice(0, 20000).filter(k => Number.isFinite(k?.t) && k.t >= 0)
+    .map(k => ({ t: num(k.t, 0, 36000, 0), x: num(k.x, 0, 100, 1), y: num(k.y, 0, 100, 1), f: num(k.f, 0, 360, 0) })).sort((a, b) => a.t - b.t);
+  const who = v => ({ x: num(v?.x, 0, 100, 2), y: num(v?.y, 0, 100, 2), z: num(v?.z, 0.1, 20, 1.6), f: num(v?.f, 0, 360, 0), keys: keys(v?.keys) });
+  return {
+    format: 'hearabouts', version: 1, name: text(raw.name, 'Untitled scene'),
+    preset: Object.hasOwn(PRESETS, raw.preset) ? raw.preset : 'custom',
+    volume: num(raw.volume, 0, 3, 1.5), detail: ['auto', 'full', 'light'].includes(raw.detail) ? raw.detail : 'auto',
+    room: { open: !!r.open, w: num(r.w, 2, 40, base.w), d: num(r.d, 2, 30, base.d), h: num(r.h, 2, 16, base.h),
+      walls: mat(r.walls, 'plaster'), floor: mat(r.floor, 'wood'), ceiling: mat(r.ceiling, 'plaster'), furnish: num(r.furnish, 0, 1, 0.5) },
+    ear: who(raw.ear),
+    tracks: raw.tracks.slice(0, MAX_TRACKS).map((t, i) => ({
+      id: uid(), name: text(t?.name, `Voice ${i + 1}`), color: Math.floor(num(t?.color, 0, 7, i % 8)), gain: num(t?.gain, 0, 3, 1),
+      mute: !!t?.mute, solo: !!t?.solo, ...who(t),
+      clips: (Array.isArray(t?.clips) ? t.clips : []).slice(0, 500).filter(c => lengths.has(c?.sound)).map(c => {
+        const max = lengths.get(c.sound), a = num(c.in, 0, Math.max(0, max - 0.05), 0), b = num(c.out, a + 0.02, max, max);
+        return { id: uid(), sound: c.sound, start: num(c.start, 0, 36000, 0), in: a, out: b, gain: num(c.gain, 0, 3, 1), fadeIn: num(c.fadeIn, 0, b - a, 0), fadeOut: num(c.fadeOut, 0, b - a, 0) };
+      }),
+    })),
+  };
+}

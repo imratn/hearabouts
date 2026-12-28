@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hearabouts</title>
+<meta name="claude:search" content="A multi-track spatial audio studio for headphones. A person records or uploads several voices, places them on a room's floor plan, arranges clips on a timeline, records or draws movement, and exports a stereo file that sounds like being in the room. It opens with a short two-voice demo scene. Also called a binaural audio editor, 3D audio or 8D audio maker.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#19131d);--ink:light-dark(#231629,#f6eef7);--soft:light-dark(#655a6a,#b9aabd);--line:light-dark(#d9d0dc,#43364a);--field:light-dark(#f5f0f6,#271d2d);--plum:#4a1942;--hot:light-dark(#c9330f,#ff7a5c);--onhot:light-dark(#fff,#24100b);--ear:light-dark(#1f4fd8,#8fb0ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 'Familjen Grotesk',system-ui,sans-serif;overflow-x:clip}
+h1,h2,p{margin:0}h2{font-size:17px;line-height:1.2}
+button,select,input{font:inherit;color:inherit}
+button,select,.file,input[type=text]{min-height:40px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 12px}
+button,select,.file{cursor:pointer}button:hover,.file:hover{border-color:var(--ink)}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.main{background:var(--hot);border-color:var(--hot);color:var(--onhot);font-weight:700}
+button.on,button.on[aria-pressed=true]{background:var(--hot);border-color:var(--hot);color:var(--onhot)}
+:focus-visible{outline:3px solid var(--ear);outline-offset:1px}
+input[type=range]{width:100%;height:26px;accent-color:var(--hot);margin:0}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--hot);margin:0;flex:none}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.quiet{color:var(--soft);font-size:14px}
+.file{display:inline-flex;align-items:center}.file input{position:absolute;opacity:0;width:1px;height:1px}.file:focus-within{outline:3px solid var(--ear)}
+[hidden]{display:none!important}
+@media (pointer:coarse){button,select,.file,input[type=text]{min-height:44px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:var(--plum);color:#fff;padding:8px max(16px,env(safe-area-inset-right));display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+header input[type=text]{flex:1 1 180px;max-width:420px;background:transparent;border-color:transparent;font-size:21px;font-weight:700;color:#fff;padding:0 8px;margin-left:-8px}
+header input[type=text]:hover,header input[type=text]:focus{border-color:#b58dae}
+header button,header .file{background:transparent;color:#fff;border-color:#8d5f85}header button:hover,header .file:hover{border-color:#fff}
+header .main{background:#ff7a5c;color:#24100b;border-color:#ff7a5c}
+header .gap{flex:1}
+#work{display:grid;grid-template-columns:minmax(0,1fr) 330px}
+#map{padding:10px 16px 6px;display:grid;grid-template-rows:minmax(0,1fr) auto}
+#stage{display:block;width:100%;height:100%;min-height:240px;touch-action:none;user-select:none;-webkit-user-select:none}
+#stage .grab{cursor:grab}#stage.draw{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
+#where{font-weight:700}
+#msg{min-height:1.5em}
+</style>
+<header>
+  <h1 hidden>Hearabouts</h1>
+  <input id="name" type="text" maxlength="80" aria-label="Scene name" autocomplete="off">
+  <span class="gap"></span>
+  <button id="undo">Undo</button><button id="redo">Redo</button>
+  <button id="new">New</button><label class="file">Open<input id="open" type="file" accept=".json,application/json"></label><button id="saveP">Save project</button>
+  <button id="export" class="main">Export audio</button>
+</header>
+<div id="work">
+<section id="map" aria-label="Room">
+  <svg id="stage" role="group" aria-label="Floor plan. Select a voice or yourself, then use the arrow keys to move."></svg>
+  <div><p id="where"></p><p id="msg" role="status" class="quiet"></p></div>
+</section>
+<style>
+#side{background:var(--field);padding:12px 16px 20px;overflow-y:auto}
+#tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:14px}#tabs button{padding:0 4px;border-color:transparent;background:transparent}#tabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
+#side section{display:grid;gap:12px}
+#side label.f{display:grid;gap:2px;font-size:14px}#side label.f span{display:flex;justify-content:space-between;gap:8px}#side label.c{display:flex;gap:8px;align-items:center;font-size:15px}
+#side select,#side input[type=text]{width:100%;font-size:16px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#level{height:12px;border-radius:6px;background:var(--bg);overflow:hidden}#level b{display:block;height:100%;width:0;background:var(--ear)}#level.hot b{background:var(--hot)}
+#warn{margin:0;padding:10px 12px 10px 28px;background:light-dark(#ffe3d9,#4a2318);border-radius:8px;font-size:15px}
+#colors{display:flex;gap:6px;flex-wrap:wrap}#colors button{width:32px;min-height:32px;padding:0;border-radius:50%;border:3px solid var(--field)}#colors button[aria-pressed=true]{outline:3px solid var(--ink)}
+#goals{list-style:none;padding:0;margin:0;display:grid;gap:4px}#goals li::before{content:'○ '}#goals li.done::before{content:'● ';color:var(--hot)}
+hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
+</style>
+<aside id="side" aria-label="Settings">
+  <div id="tabs" role="tablist"><button role="tab" data-tab="voice">Voice</button><button role="tab" data-tab="clip">Clip</button><button role="tab" data-tab="ear">You</button><button role="tab" data-tab="room">Room</button></div>
+
+  <section data-panel="voice">
+    <button id="rec" class="main">Record this voice</button>
+    <div id="level" aria-hidden="true" hidden><b></b></div>
+    <label class="c"><input type="checkbox" id="overdub">Play the scene while I record (use headphones)</label>
+    <ul id="warn" hidden></ul>
+    <div class="row"><label class="file">Upload audio<input id="file" type="file" accept="audio/*" multiple></label>
+    <select id="fx" aria-label="Add a built-in sound" style="width:auto;flex:1"><option value="">Add a sound</option><option value="knock">Knocking</option><option value="clap">Claps</option><option value="steps">Footsteps</option></select></div>
+    <hr>
+    <label class="f">Name<input id="tName" type="text" maxlength="80" autocomplete="off"></label>
+    <div id="colors" role="group" aria-label="Colour"></div>
+    <label class="f"><span>Loudness <output id="tGainO"></output></span><input id="tGain" type="range" min="0" max="3" step="0.05"></label>
+    <label class="f"><span>Height <output id="tZO"></output></span><input id="tZ" type="range" min="0.1" max="6" step="0.05"></label>
+    <button id="tDel">Remove this voice</button>
+  </section>
+
+  <section data-panel="clip">
+    <p id="noClip" class="quiet">Select a clip on the timeline to edit it.</p>
+    <div id="clipBox" style="display:grid;gap:12px">
+      <p id="cInfo" class="quiet"></p>
+      <label class="f"><span>Loudness <output id="cGainO"></output></span><input id="cGain" type="range" min="0" max="3" step="0.05"></label>
+      <label class="f"><span>Fade in <output id="cInO"></output></span><input id="cIn" type="range" min="0" max="5" step="0.05"></label>
+      <label class="f"><span>Fade out <output id="cOutO"></output></span><input id="cOut" type="range" min="0" max="5" step="0.05"></label>
+      <label class="f">Move to voice<select id="cTrack"></select></label>
+    </div>
+  </section>
+
+  <section data-panel="ear">
+    <label class="f"><span>Direction I face <output id="eFO"></output></span><input id="eF" type="range" min="0" max="359" step="1"></label>
+    <label class="f"><span>My ear height <output id="eZO"></output></span><input id="eZ" type="range" min="0.2" max="2.4" step="0.05"></label>
+    <label class="f"><span>Overall volume <output id="volO"></output></span><input id="vol" type="range" min="0" max="3" step="0.05"></label>
+    <hr><h2>First scene challenge</h2>
+    <p class="quiet">Can a new person make a two-voice scene in 10 minutes without help? This opens an empty scene and starts a clock. Undo brings your work back.</p>
+    <button id="chal">Start the challenge</button>
+    <ol id="goals" hidden></ol><p id="clock" hidden></p>
+  </section>
+
+  <section data-panel="room">
+    <select id="preset" aria-label="Room type"></select>
+    <label class="f"><span>Width <output id="wO"></output></span><input id="w" type="range" min="2" max="40" step="0.5"></label>
+    <label class="f"><span>Depth <output id="dO"></output></span><input id="d" type="range" min="2" max="30" step="0.5"></label>
+    <label class="f"><span>Ceiling height <output id="hO"></output></span><input id="h" type="range" min="2" max="16" step="0.1"></label>
+    <div class="two"><label class="f">Walls<select id="walls"></select></label><label class="f">Floor<select id="floor"></select></label></div>
+    <label class="f">Ceiling<select id="ceiling"></select></label>
+    <label class="f"><span>Furniture and people <output id="furnishO"></output></span><input id="furnish" type="range" min="0" max="1" step="0.05"></label>
+    <p class="quiet" id="echo"></p>
+    <label class="f">Echo detail<select id="detail"><option value="auto">Automatic</option><option value="full">Full</option><option value="light">Light, for slower devices</option></select></label>
+  </section>
+</aside>
+</div>
+
+<style>
+#dock{border-top:1px solid var(--line);background:var(--bg)}
+#bar{padding:8px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#time{font-weight:700;font-variant-numeric:tabular-nums;min-width:104px}
+#zoom{width:110px}
+#tl{overflow:auto;position:relative;border-top:1px solid var(--line);--head:178px;outline-offset:-3px}
+#in{position:relative;min-width:100%}
+.tr{display:flex;border-bottom:1px solid var(--line);height:70px}.tr.rule{height:26px;border:0}.tr.you{height:34px}
+.hd{position:sticky;left:0;z-index:3;width:var(--head);flex:none;background:var(--bg);border-right:1px solid var(--line);padding:4px 8px 4px 16px;display:grid;align-content:center;gap:3px;border-left:6px solid transparent;cursor:pointer}
+.hd.sel{background:var(--field)}.hd b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.hd span{display:flex;gap:4px}.hd button{min-height:26px;padding:0 9px;font-size:13px;border-radius:6px}
+.ln{position:relative;flex:1}
+.rule .ln{cursor:pointer;touch-action:pan-x}.rule i{position:absolute;top:4px;font-style:normal;font-size:13px;color:var(--soft);border-left:1px solid var(--line);padding-left:4px;height:22px}
+.cl{position:absolute;top:5px;height:42px;border-radius:7px;overflow:hidden;cursor:grab;touch-action:none;color:#fff;user-select:none;-webkit-user-select:none;padding:0;border:0;min-height:0;display:block;text-align:left}
+.cl.sel{outline:3px solid var(--ink);outline-offset:0}.cl canvas{position:absolute;inset:0;width:100%;height:100%}
+.cl u{position:absolute;top:0;bottom:0;width:10px;background:#0004;cursor:ew-resize;text-decoration:none;touch-action:none}.cl u:first-of-type{left:0}.cl u:last-of-type{right:0}
+@media (pointer:coarse){.cl u{width:18px}.hd button{min-height:30px}}
+.ky{position:absolute;bottom:3px;width:20px;height:18px;margin-left:-10px;min-height:0;padding:0;border:0;background:none;cursor:ew-resize;touch-action:none}.ky::after{content:'';position:absolute;left:5px;top:4px;width:10px;height:10px;transform:rotate(45deg);background:var(--bg);border:2px solid var(--c)}.ky.sel::after{background:var(--c)}
+.you .ky{bottom:8px}
+#ph{position:absolute;top:0;bottom:0;left:0;width:2px;background:var(--hot);z-index:2;pointer-events:none}
+#addT{margin:8px 16px}
+@media(min-width:861px){html,body{height:100%}body{display:grid;grid-template-rows:auto minmax(0,1fr) auto}#work{min-height:0}#map,#side{min-height:0}#tl{max-height:min(38vh,320px)}}
+@media(max-width:860px){body{display:flex;flex-direction:column}#work{display:contents}#map{order:1}#dock{order:2}#side{order:3;border-top:1px solid var(--line)}#map{padding-inline:12px}#stage{height:clamp(260px,76vw,46vh)}#tl{--head:118px}.hd{padding-left:8px}}
+</style>
+<section id="dock" aria-label="Timeline">
+  <div id="bar">
+    <button id="play" class="main">Play</button><button id="start" aria-label="Back to the start">Start</button><span id="time"></span>
+    <button id="recM" aria-pressed="false">Record movement</button><button id="drawM" aria-pressed="false">Draw a path</button><button id="clearM">Clear movement</button>
+    <button id="split">Split</button><button id="dup">Duplicate</button><button id="del">Delete</button>
+    <label class="row quiet">Zoom<input id="zoom" type="range" min="8" max="160" step="1"></label>
+  </div>
+  <div id="tl"><div id="in"><div id="rows"></div><div id="ph"></div></div></div>
+  <button id="addT">Add a voice</button>
+</section>
+<script type="module" src="app.js"></script>
+</body>
+</html>
