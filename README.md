@@ -31,6 +31,18 @@ You're early.                        as Project Gutenberg prints plays
 [Ben walks to the piano.]            directions become notes
 ```
 
+## Scenes, and who is in the room
+
+A story has one cast and any number of scenes. Each scene has its own room, listener and timeline. Playback goes on from one scene to the next.
+
+- A pasted script starts a new scene at each act, scene or chapter heading. "The same scene" keeps the room; otherwise the description gives a first guess at one.
+- People come and go. Directions such as `[Enter Nora]` or `[The Porter goes out.]` set when, and without one a person is there from their first line to their last. The shaded band on the timeline shows this, and its ends can be dragged.
+- Whoever is not in the room waits in the Offstage list. Someone who speaks is always heard and shown.
+- Scenes can be split, joined, renamed and deleted, and can copy another scene's room.
+- Export one scene, the whole story, or one file per scene.
+
+## Script layouts
+
 Text without a name goes to a narrator, unless you turn that off. Check that you have the right to record a text before you publish it.
 
 ## Test it
@@ -44,7 +56,7 @@ node --test tests/*.test.mjs
 | File | Purpose |
 | --- | --- |
 | `engine.js` | The audio engine. Usable on its own |
-| `project.js` | The scene document: clips, movement, recording checks, file format |
+| `project.js` | The story: cast, scenes, clips, movement, script reader, recording checks, file format |
 | `app.js` | The studio interface |
 | `capture.js` | Microphone capture, on the audio thread |
 | `zip.js` | Wraps exports for hosts that refuse `.wav` downloads |
@@ -82,8 +94,10 @@ A project is one JSON file. Positions are metres, times are seconds, and each so
 ## Known limits
 
 - The browser's ear filter is generic, so front and back can be confused.
-- With more than 3 voices (1 on touch devices), live playback uses fewer wall bounces. Exports always use all of them.
-- All sound is held in memory, about 700 MB for an hour of recordings. Work one scene at a time.
+- When more than 3 people speak at once (1 on touch devices), live playback uses fewer wall bounces for the extra voices. Exports always use all of them.
+- Reading directions is guesswork. Check who comes and goes before you rely on it.
+- Only the open scene and its neighbours are held in memory. Saving a project still gathers every recording into one file, which gets heavy beyond an hour or so.
+- A person cannot walk from one room to another within a scene.
 - Rooms are boxes. Furniture is one overall amount, not objects.
 - Moving a voice does not shift its pitch (no Doppler effect).
 - Voices radiate equally in every direction, and height does not change over time.
