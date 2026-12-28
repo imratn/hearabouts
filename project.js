@@ -89,13 +89,27 @@ export function steady(keys, reach = 4) {
   });
 }
 
-/** Replaces whatever movement existed over the span of a new take. */
-export function mergeTake(keys, take) {
-  if (!take.length) return keys;
-  const a = take[0].t, b = take.at(-1).t;
-  return [...keys.filter(k => k.t < a - 0.001), ...simplify(take), ...keys.filter(k => k.t > b + 0.001)];
+const gapTo = (a, b) => Math.hypot(a.x - b.x, a.y - b.y), angleTo = (a, b) => Math.abs(((b.f - a.f + 540) % 360) - 180);
+/**
+ * Adds a stretch of movement, `path`, over whatever was there. People stand still until they have a reason to move:
+ * they walk to the start of the path just in time, and afterwards stay where it left them until their next real walk.
+ */
+export function putPath(who, path) {
+  if (!path.length) return;
+  const a = path[0].t, b = path.at(-1).t, end = path.at(-1), from = poseAt(who, a), before = who.keys.filter(k => k.t < a - 0.01), after = who.keys.filter(k => k.t > b + 0.01).map(k => ({ ...k }));
+  const last = who.keys.filter(k => k.t <= b + 0.01).at(-1), far = gapTo(from, path[0]), lead = [];
+  const spin = angleTo(from, path[0]) > 2 ? 0.6 : 0;
+  if ((far > 0.05 || spin) && a > 0) { const t = Math.max(0, a - Math.max(far / 1.4, spin), (before.at(-1)?.t ?? -1) + 0.01); if (t < a) lead.push({ t, ...poseAt(who, t) }); }
+  // Halfway through an old walk, the rest of it is called off: they were heading for its next point.
+  const rest = last && after[0] && gapTo(last, after[0]) > 0.05 ? { ...after[0] } : poseAt(who, b);
+  let facing = true; for (const k of after) { if (gapTo(k, rest) > 0.05) break; k.x = end.x; k.y = end.y; facing &&= angleTo(k, rest) < 2; if (facing) k.f = end.f; }
+  who.keys = [...before, ...lead, ...path, ...after];
 }
-export const setKey = (keys, key) => [...keys.filter(k => Math.abs(k.t - key.t) > 0.05), key].sort((a, b) => a.t - b.t);
+/** Points where someone slides slowly over a long gap, which older versions caused when a move was added. */
+export const drifts = who => who.keys.filter((k, i) => { const p = who.keys[i - 1]; return p && k.t - p.t > 4 && gapTo(p, k) > 0.05 && gapTo(p, k) / (k.t - p.t) < 0.3; });
+export function fixDrift(who) {
+  for (const k of drifts(who)) { const i = who.keys.indexOf(k), p = who.keys[i - 1]; who.keys.splice(i, 0, { ...p, t: Math.max(p.t + 0.01, k.t - gapTo(p, k) / 1.2) }); }
+}
 
 /** Turns a drawn line into movement at an even walking speed. */
 export function pathToKeys(points, start, seconds, f = 0) {
@@ -371,15 +385,27 @@ export function cueList(scene) {
   });
 }
 export const isMove = k => k === 'person' || k === 'place' || k === 'move';
-/** Walks someone to a spot from time t. Where they simply stood still afterwards, they now stand at the new spot. */
-export function walkTo(who, t, spot, speed = 1.1) {
-  const from = poseAt(who, t), far = Math.hypot(spot.x - from.x, spot.y - from.y); if (far < 0.05) return 0;
-  const secs = Math.max(0.6, far / speed), end = t + secs, still = k => Math.hypot(k.x - from.x, k.y - from.y) < 0.05, later = who.keys.filter(k => k.t > end + 0.01);
-  for (const k of later) { if (!still(k)) break; k.x = spot.x; k.y = spot.y; }
-  who.keys = [...who.keys.filter(k => k.t < t - 0.01), { t, ...from }, { t: end, x: spot.x, y: spot.y, f: from.f }, ...later]; return secs;
+/** Walks someone to a spot from time t, stepping round `ear` rather than through it. Returns the seconds it takes. */
+export function walkTo(who, t, spot, { speed = 1.1, ear = null } = {}) {
+  const from = poseAt(who, t), stops = [from]; if (gapTo(from, spot) < 0.05) return 0;
+  if (ear && gapTo(from, ear) > 0.6 && gapTo(spot, ear) > 0.6) {
+    const dx = spot.x - from.x, dy = spot.y - from.y, u = clamp(((ear.x - from.x) * dx + (ear.y - from.y) * dy) / (dx * dx + dy * dy), 0, 1), near = { x: from.x + dx * u, y: from.y + dy * u }, d = gapTo(near, ear);
+    if (d < 0.6) { const len = Math.hypot(dx, dy), side = d > 0.01 ? [(near.x - ear.x) / d, (near.y - ear.y) / d] : [-dy / len, dx / len]; stops.push({ x: ear.x + side[0] * 0.8, y: ear.y + side[1] * 0.8 }); }
+  }
+  stops.push(spot); const far = stops.slice(1).reduce((n, p, i) => n + gapTo(p, stops[i]), 0), secs = Math.max(0.6, far / speed); let gone = 0;
+  putPath(who, stops.map((p, i) => { gone += i ? gapTo(p, stops[i - 1]) : 0; return { t: t + (gone / far) * secs, x: p.x, y: p.y, f: from.f }; })); return secs;
 }
 /** A place to stand within easy talking distance of someone, on the near side. */
 export function beside(from, to, gap = 0.8) { const d = Math.hypot(from.x - to.x, from.y - to.y) || 1; return d <= gap ? { x: from.x, y: from.y } : { x: to.x + ((from.x - to.x) / d) * gap, y: to.y + ((from.y - to.y) / d) * gap }; }
+/** Where to stop beside someone who may be walking too, clear of anyone listed by `others(time)`. */
+export function meet(who, target, t, { others = () => [], gap = 0.8, speed = 1.1, inside = () => true } = {}) {
+  const from = poseAt(who, t); let end = t + 1.5, goal = null, spot = from;
+  for (let i = 0; i < 6; i++) { goal = target.keys ? poseAt(target, end) : target; spot = beside(from, goal, gap); end = t + Math.max(0.6, gapTo(from, spot) / speed); }
+  const taken = others(end), free = p => inside(p) && taken.every(o => gapTo(o, p) > 0.6); if (free(spot)) return spot;
+  const a0 = Math.atan2(spot.y - goal.y, spot.x - goal.x), r = Math.max(gap, 0.7);
+  for (const turn2 of [40, -40, 80, -80, 120, -120, 180]) { const a = a0 + (turn2 * Math.PI) / 180, p = { x: goal.x + Math.cos(a) * r, y: goal.y + Math.sin(a) * r }; if (free(p)) return p; }
+  return spot;
+}
 
 // ---------- Who is in the room ----------
 const lineTimes = scene => { const clips = new Map(scene.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); return scene.script.lines.map(l => { const c = clips.get(l.clip); return c ? [c.start, clipEnd(c)] : null; }); };
