@@ -19,10 +19,38 @@ test('a pause in a straight walk is kept', () => {
   for (const k of walk) assert.ok(Math.abs(P.poseAt(w, k.t).x - k.x) < 0.09);
   assert.ok(s.length <= 6);
 });
+const at = (w, t) => { const p = P.poseAt(w, t); return [+p.x.toFixed(2), +p.y.toFixed(2)]; }, person = () => ({ x: 1, y: 1, f: 0, keys: [] });
 test('a new take replaces only its own time span', () => {
-  const old = [0, 1, 2, 3, 4].map(t => ({ t, x: 0, y: 0, f: 0 }));
-  const out = P.mergeTake(old, [{ t: 1.5, x: 5, y: 5, f: 0 }, { t: 3.2, x: 6, y: 5, f: 0 }]);
-  assert.deepEqual(out.map(k => k.t), [0, 1, 1.5, 3.2, 4]);
+  const w = { ...person(), keys: [0, 1, 2, 3, 4].map(t => ({ t, x: t % 2, y: 0, f: 0 })) }; P.putPath(w, [{ t: 1.5, x: 0.5, y: 0, f: 0 }, { t: 3.2, x: 6, y: 5, f: 0 }]);
+  assert.deepEqual(w.keys.map(k => k.t), [0, 1, 1.5, 3.2, 4]); assert.deepEqual(at(w, 0.5), [0.5, 0]);
+});
+test('dragging someone later does not make them slide there for minutes', () => {
+  const w = person(); P.walkTo(w, 10, { x: 4, y: 1 }); P.putPath(w, [{ t: 120, x: 1, y: 5, f: 0 }]);
+  assert.deepEqual([at(w, 65), at(w, 110), at(w, 120), at(w, 200)], [[4, 1], [4, 1], [1, 5], [1, 5]]);
+});
+test('turning later does not make the head creep round beforehand', () => {
+  const w = person(); P.walkTo(w, 10, { x: 4, y: 1 }); P.putPath(w, [{ t: 120, x: 4, y: 1, f: 90 }]); assert.deepEqual([60, 119, 120, 200].map(x => P.poseAt(w, x).f), [0, 0, 90, 90]);
+});
+test('a drawn path is walked to just in time', () => {
+  const w = person(); P.walkTo(w, 10, { x: 4, y: 1 }); P.putPath(w, P.pathToKeys([{ x: 1, y: 5 }, { x: 3, y: 5 }], 60, 3)); assert.deepEqual([at(w, 35), at(w, 60), at(w, 90)], [[4, 1], [1, 5], [3, 5]]);
+});
+test('movement added earlier holds until the next walk, which still ends where it did', () => {
+  const w = person(); P.walkTo(w, 30, { x: 4, y: 1 }); P.putPath(w, [{ t: 5, x: 1, y: 1, f: 0 }, { t: 8, x: 1, y: 5, f: 0 }]); assert.deepEqual([at(w, 20), at(w, 29.9), at(w, 60)], [[1, 5], [1, 5], [4, 1]]);
+});
+test('being sent elsewhere mid-walk calls off the first walk', () => {
+  const w = person(); P.walkTo(w, 10, { x: 6, y: 1 }); P.walkTo(w, 11, { x: 2, y: 2 }); assert.deepEqual(at(w, 30), [2, 2]);
+});
+test('following someone ends beside where they stop, not where they were', () => {
+  const a = person(), b = { x: 5, y: 1, f: 0, keys: [] }; P.walkTo(b, 10, { x: 5, y: 5 }); const s = P.meet(a, b, 10.5); P.walkTo(a, 10.5, s); assert.ok(Math.abs(Math.hypot(at(a, 30)[0] - 5, at(a, 30)[1] - 5) - 0.8) < 0.1);
+});
+test('two people sent to the same person do not stand inside each other', () => {
+  const c = { x: 5, y: 1, f: 0, keys: [] }, a = person(), s = P.meet(a, c, 5); P.walkTo(a, 5, s); const b = person(), q = P.meet(b, c, 8, { others: t => [P.poseAt(a, t)] }); assert.ok(Math.hypot(q.x - s.x, q.y - s.y) > 0.6);
+});
+test('a walk goes round the listener, not through their head', () => {
+  const w = { x: 0, y: 3, f: 0, keys: [] }, ear = { x: 3, y: 3 }; P.walkTo(w, 0, { x: 6, y: 3 }, { ear }); let near = 9; for (let t = 0; t < 9; t += 0.05) near = Math.min(near, Math.hypot(P.poseAt(w, t).x - 3, P.poseAt(w, t).y - 3)); assert.ok(near > 0.6); assert.deepEqual(at(w, 20), [6, 3]);
+});
+test('slides left by older versions can be found and fixed', () => {
+  const w = { ...person(), keys: [{ t: 10, x: 4, y: 1, f: 0 }, { t: 120, x: 1, y: 5, f: 0 }] }; assert.equal(P.drifts(w).length, 1); P.fixDrift(w); assert.equal(P.drifts(w).length, 0); assert.deepEqual([at(w, 65), at(w, 120)], [[4, 1], [1, 5]]);
 });
 test('splitting then joining lengths loses nothing', () => {
   const [a, b] = P.splitClip(clip, 3.5);

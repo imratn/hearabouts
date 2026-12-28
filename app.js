@@ -187,12 +187,12 @@ function setDraw(on) { drawing = on; $('drawM').setAttribute('aria-pressed', on)
 function endTake() {
   const t = take; take = null; if (!t) return;
   const w = whoOf(t.id); delete held[t.id];
-  if (t.keys.length > 1) { w.keys = M.mergeTake(w.keys, M.steady(t.keys)); commit('Movement recorded. Play it back to check.'); }
+  if (t.keys.length > 1) { M.putPath(w, M.simplify(M.steady(t.keys))); commit('Movement recorded. Play it back to check.'); }
 }
 /** Moves something: sets its fixed place, or a movement point at the playhead if it already moves. */
 function setPose(id, p) {
   const w = whoOf(id);
-  if (w.keys.length) w.keys = M.setKey(w.keys, { t: Math.round(now() * 100) / 100, x: p.x, y: p.y, f: p.f });
+  if (w.keys.length) M.putPath(w, [{ t: Math.round(now() * 100) / 100, x: p.x, y: p.y, f: p.f }]);
   else Object.assign(w, { x: p.x, y: p.y, f: p.f });
 }
 
@@ -246,7 +246,7 @@ $('stage').addEventListener('pointerdown', e => {
   const p = at(e);
   if (aim) {
     const { cue: c, place: named } = aim; e.preventDefault(); const spot = { x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) };
-    if (named) { P.places = [...P.places.filter(q => q.name !== named), { name: named, ...spot }]; act(c, M.beside(M.poseAt(track(c.who), c.t), spot, 0.4), `The ${named} is on the map now, and ${track(c.who).name} walks to it.`); } else act(c, spot);
+    if (named) { P.places = [...P.places.filter(q => q.name !== named), { name: named, ...spot }]; act(c, spotFor(c) || spot, `The ${named} is on the map now, and ${track(c.who).name} walks to it.`); } else act(c, spot);
     nextCueSoon(); return;
   }
   if (drawing) { stroke = [{ x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) }]; $('stage').setPointerCapture(e.pointerId); e.preventDefault(); return; }
@@ -270,7 +270,7 @@ function drop() {
     let len = 0; pts.forEach((p, i) => { if (i) len += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y); });
     if (len > 0.3) {
       const secs = Math.max(1, len / 1.2), f = pose(id, now()).f; // a relaxed walk
-      w.keys = M.mergeTake(w.keys, M.pathToKeys(pts, now(), secs, f)); setDraw(false);
+      M.putPath(w, M.pathToKeys(pts, now(), secs, f)); setDraw(false);
       commit(`${id === 'ear' ? 'You' : w.name} will walk this path in ${secs.toFixed(1)} seconds. Drag the diamonds on the timeline to change the speed.`);
     } else draw();
     return;
@@ -278,7 +278,7 @@ function drop() {
   if (!drag) return;
   const { id, moved } = drag; drag = null;
   if (take) return endTake();
-  if (moved && held[id]) { const p = held[id], had = whoOf(id).keys.length; delete held[id]; setPose(id, p); commit(had ? `Added a movement point at ${now().toFixed(1)} seconds.` : ''); }
+  if (moved && held[id]) { const p = held[id], had = whoOf(id).keys.length; delete held[id]; setPose(id, p); commit(had ? `${id === 'ear' ? 'You' : whoOf(id).name} will be here by ${clock(now())}.` : ''); }
   delete held[id]; refresh();
 }
 $('stage').addEventListener('pointerup', drop); $('stage').addEventListener('pointercancel', drop);
@@ -667,12 +667,13 @@ const placeNamed = n => P.places.find(p => p.name === n);
 /** Where a cue says to go, if that is already clear. */
 function spotFor(c) {
   if (c.t === null || !track(c.who)) return null;
-  if (c.kind === 'person' && track(c.target)) return M.beside(M.poseAt(track(c.who), c.t), M.poseAt(track(c.target), c.t));
-  const p = c.kind === 'place' && placeNamed(c.place); return p ? M.beside(M.poseAt(track(c.who), c.t), p, 0.4) : null;
+  const others = t => [M.poseAt(P.ear, t), ...P.tracks.filter(k => k.id !== c.who && present(k.id, t)).map(k => M.poseAt(k, t))], inside = p => p.x > 0.3 && p.y > 0.3 && p.x < P.room.w - 0.3 && p.y < P.room.d - 0.3;
+  if (c.kind === 'person' && track(c.target)) return M.meet(track(c.who), track(c.target), c.t, { others, inside });
+  const p = c.kind === 'place' && placeNamed(c.place); return p ? M.meet(track(c.who), p, c.t, { others, inside, gap: 0.4 }) : null;
 }
 function setAim(a) { aim = a; $('stage').classList.toggle('draw', !!a); if (a) { if (drawing) setDraw(false); if (recMove) setRecMove(false); say(a.place ? `Click where the ${a.place} is.` : `Click where ${track(a.cue.who).name} goes.`); } }
 function act(c, spot, note) {
-  const w = track(c.who), secs = M.walkTo(w, c.t, { x: clamp(spot.x, 0.3, P.room.w - 0.3), y: clamp(spot.y, 0.3, P.room.d - 0.3) }); c.cue.done = true;
+  const w = track(c.who), secs = M.walkTo(w, c.t, { x: clamp(spot.x, 0.3, P.room.w - 0.3), y: clamp(spot.y, 0.3, P.room.d - 0.3) }, { ear: M.poseAt(P.ear, c.t) }); c.cue.done = true;
   setAim(null); commit(note || (secs ? `${w.name} walks there in ${secs.toFixed(1)} seconds, from ${clock(c.t)}.` : `${w.name} is already there.`));
 }
 function pickCue(id, move = true) {
@@ -683,6 +684,7 @@ function nextCue() { const l = cueAll.filter(wants), i = l.findIndex(c => c.cue.
 function drawMoves() {
   cueAll = M.cueList(S.scenes[cur]); const todo = cueAll.filter(c => wants(c) && !c.cue.done), ready2 = todo.filter(c => c.t !== null), easy = ready2.filter(spotFor);
   $('mvSum').textContent = !cueAll.length ? 'No directions here. Paste a script with directions in brackets, such as [moves closer to Ben], and each one becomes a move you can act out.' : todo.length ? `${count(todo.length, 'movement')} to act out in this scene.${ready2.length < todo.length ? ' Those without a time still need a recording.' : ''}` : 'Every movement in this scene is done.';
+  const slide = [P.ear, ...P.tracks].reduce((n, w) => n + M.drifts(w).length, 0); $('mvDrift').hidden = !slide; $('mvDrift').textContent = `Fix ${count(slide, 'slow slide')}`;
   $('mvEasy').hidden = !easy.length; $('mvEasy').textContent = `Do the ${easy.length} clear ${easy.length === 1 ? 'one' : 'ones'} for me`; $('mvNext').hidden = !ready2.length; $('mvAllBox').hidden = !cueAll.length;
   const shown2 = cueAll.filter(c => $('mvAll').checked || c.kind !== 'note' || c.cue.id === cueSel), name = id => esc(track(id)?.name || 'Someone');
   $('moves').innerHTML = shown2.map(c => {
@@ -701,7 +703,8 @@ $('moves').onclick = e => {
 const nextCueSoon = () => { const note = $('msg').textContent; nextCue(); if (cueSel) say(note); };
 $('moves').onchange = e => { const c = cueAll.find(x => x.cue.id === cueSel); if (c && 'mover' in e.target.dataset) { c.cue.who = e.target.value; sel.who = e.target.value; commit(); } };
 $('mvAll').onchange = drawMoves; $('mvNext').onclick = nextCue;
-$('mvEasy').onclick = () => { let n = 0; for (const c of cueAll) { if (!wants(c) || c.cue.done) continue; const s = spotFor(c); if (!s) continue; M.walkTo(track(c.who), c.t, s); c.cue.done = true; n++; } commit(`${count(n, 'movement')} added. Undo takes them all back.`); };
+$('mvEasy').onclick = () => { let n = 0; for (const c of cueAll) { if (!wants(c) || c.cue.done) continue; const s = spotFor(c); if (!s) continue; M.walkTo(track(c.who), c.t, s, { ear: M.poseAt(P.ear, c.t) }); c.cue.done = true; n++; } commit(`${count(n, 'movement')} added. Undo takes them all back.`); };
+$('mvDrift').onclick = () => { [P.ear, ...P.tracks].forEach(M.fixDrift); commit('Fixed. People now stand still until it is time to move.'); };
 $('mvPlaces').onclick = e => { const n = e.target.dataset.place; if (n === undefined) return; P.places = P.places.filter(p => p.name !== n); commit(`${n} removed from the map.`); };
 
 // ---------- Script ----------
