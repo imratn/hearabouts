@@ -7,7 +7,7 @@
 <meta name="claude:search" content="A multi-track spatial audio studio for headphones. A person records voices or pastes a script, splits the story into scenes with their own rooms, places people on a floor plan, arranges clips on a timeline, records or draws movement, and exports a stereo file that sounds like being in the room. It opens with a short two-voice demo scene. Also called a binaural audio editor, 3D audio or 8D audio maker.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;500;700&display=swap">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#ffffff,#19131d);--ink:light-dark(#231629,#f6eef7);--soft:light-dark(#655a6a,#b9aabd);--line:light-dark(#d9d0dc,#43364a);--field:light-dark(#f5f0f6,#271d2d);--plum:#4a1942;--hot:light-dark(#c9330f,#ff7a5c);--onhot:light-dark(#fff,#24100b);--ear:light-dark(#1f4fd8,#8fb0ff)}
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#19131d);--ink:light-dark(#231629,#f6eef7);--soft:light-dark(#655a6a,#b9aabd);--line:light-dark(#d9d0dc,#43364a);--field:light-dark(#f5f0f6,#271d2d);--plum:#4a1942;--house:#2a1027;--panel:light-dark(#ffffff,#221927);--hud:#451a3ef2;--lift:0 6px 24px #1407128c;--hot:light-dark(#c9330f,#ff7a5c);--onhot:light-dark(#fff,#24100b);--ear:light-dark(#1f4fd8,#8fb0ff)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 'Familjen Grotesk',system-ui,sans-serif;overflow-x:clip}
@@ -24,46 +24,52 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--hot);margin:0;fle
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.quiet{color:var(--soft);font-size:14px}
 .file{display:inline-flex;align-items:center}.file input{position:absolute;opacity:0;width:1px;height:1px}.file:focus-within{outline:3px solid var(--ear)}
 [hidden]{display:none!important}
+svg[viewBox='0 0 24 24']{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
 @media (pointer:coarse){button,select,.file,input[type=text]{min-height:44px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <style>
-header{background:var(--plum);color:#fff;padding:8px max(16px,env(safe-area-inset-right));display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-header input[type=text]{flex:1 1 180px;max-width:420px;background:transparent;border-color:transparent;font-size:21px;font-weight:700;color:#fff;padding:0 8px;margin-left:-8px}
-header input[type=text]:hover,header input[type=text]:focus{border-color:#b58dae}
-header button,header .file{background:transparent;color:#fff;border-color:#8d5f85}header button:hover,header .file:hover{border-color:#fff}
-header .main{background:#ff7a5c;color:#24100b;border-color:#ff7a5c}
-header .gap{flex:1}
-#work{display:grid;grid-template-columns:minmax(0,1fr) 330px}
-#map{padding:10px 16px 6px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:6px}
-#scenes select{min-width:0;max-width:min(340px,48vw);font-weight:700}#scenes>#sceneBack,#scenes>#sceneOn{width:40px;padding:0;font-size:22px;line-height:1}
-#off{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:2px 0 6px;font-size:14px;color:var(--soft)}#off button{flex:none;min-height:32px;padding:0 10px;font-size:14px;color:var(--ink);display:flex;align-items:center;gap:6px}#off button::before{content:'';width:10px;height:10px;border-radius:50%;background:var(--c)}
-#view{position:relative;min-height:240px;height:100%;touch-action:none;user-select:none;-webkit-user-select:none;overflow:hidden}#stage,#solid{position:absolute;inset:0;display:block;width:100%;height:100%}#solid{border-radius:10px;cursor:grab}
-#tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}#tags>*{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;line-height:1.2}#tags button{pointer-events:auto;touch-action:none;min-height:0;padding:3px 9px;border-radius:99px;border:2px solid var(--c);background:#fff;color:#231629;font-weight:500;translate:-50% -100%;cursor:grab}#tags button[data-drag=raise]{padding:3px 8px;cursor:ns-resize}#tags button.on{background:var(--c);color:#fff}#tags button.talk{box-shadow:0 0 0 4px color-mix(in srgb,var(--c) 40%,transparent)}#tags button.left{translate:0 -50%}#tags button.right{translate:-100% -50%}#tags span{translate:-50% -100%;color:#231629;background:#ffffffc4;padding:1px 6px;border-radius:6px}
-.seg{display:flex;gap:2px;background:var(--field);padding:3px;border-radius:10px}.seg button{border-color:transparent;background:transparent;min-height:34px}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+/* The room fills the window. Everything else floats over it. */
+html,body{height:100%}body{background:var(--house);overflow:hidden;position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:10px;padding:max(10px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+#view{position:fixed;inset:0;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;overflow:hidden}#stage,#solid{position:absolute;inset:0;display:block;width:100%;height:100%}#solid,#view[data-look=plan]{cursor:grab}#solid:active{cursor:grabbing}#solid:focus-visible{outline-offset:-4px}
+header{position:relative;z-index:3}#side,#dock,#hud{position:relative;z-index:2}
+header{display:flex;gap:10px;align-items:flex-start;pointer-events:none}header>*{pointer-events:auto}header .gap{flex:1;pointer-events:none}
+.hud{background:var(--hud);color:#fff;border-radius:16px;padding:4px;display:flex;align-items:center;gap:2px;box-shadow:var(--lift)}
+.hud button,.hud select,.hud summary,.hud .file,.hud input[type=text]{background:transparent;color:#fff;border-color:transparent;border-radius:12px;padding:0 12px}.hud button:hover:not(:disabled),.hud select:hover,.hud summary:hover{background:#ffffff1f;border-color:transparent}
+.hud .ico{width:40px;padding:0;display:grid;place-items:center;flex:none}.hud :focus-visible{outline-color:#8fb0ff}.hud select option{color:#231629;background:#fff}
+.hud button[aria-pressed=true],.hud button[aria-pressed=true]:hover:not(:disabled){background:#fff;color:#2a1027}.hud .main,.hud .main:hover:not(:disabled){background:#ff7a5c;color:#24100b}
+#name{width:clamp(120px,20vw,290px);font-size:19px;font-weight:700;padding:0 10px;text-overflow:ellipsis}#name:hover,#name:focus{background:#ffffff1f}
+#menu{position:relative}#menu summary{list-style:none;cursor:pointer;height:40px}#menu summary::-webkit-details-marker{display:none}
+#menu .pop{position:absolute;left:-4px;top:50px;min-width:210px;background:var(--bg);color:var(--ink);border-radius:16px;padding:6px;display:grid;box-shadow:var(--lift);z-index:5}#menu .pop button,#menu .pop .file{color:var(--ink);justify-content:start;text-align:left;border-radius:10px}#menu .pop button:hover,#menu .pop .file:hover{background:var(--field)}
+#scenePick{max-width:min(300px,34vw);font-weight:700}
+#work{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;pointer-events:none;min-height:0}
+#map{position:static;display:flex;min-height:0}
+#hud{align-self:end;flex:1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;align-items:end;color:#fff}#hud button,#off{pointer-events:auto}
+#say{display:grid;gap:4px;justify-items:start}#say>*{background:var(--hud);border-radius:12px;padding:5px 12px;max-width:62ch}#msg{color:#f0dcec;font-size:15px}#say>:empty{display:none}#where{font-weight:700}
+#cue{grid-column:1/-1;justify-self:center;text-align:center;font-size:clamp(18px,2vw,25px);line-height:1.3;font-weight:500;max-width:36ch;text-wrap:balance;max-height:4em;overflow:hidden;background:#1a0b18cc;padding:6px 16px;border-radius:14px}#cue:empty{display:none}
+#off{grid-column:1/-1;display:flex;gap:6px;align-items:center;overflow-x:auto;font-size:14px;color:#f0dcec}#off button{flex:none;min-height:32px;padding:0 10px;font-size:14px;color:#fff;background:var(--hud);border-color:transparent;border-radius:99px;display:flex;align-items:center;gap:6px}#off button::before{content:'';width:10px;height:10px;border-radius:50%;background:var(--c);box-shadow:0 0 0 1.5px #fff}
+#tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}#tags>*{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;line-height:1.2}#tags button{pointer-events:auto;touch-action:none;min-height:0;padding:3px 9px;border-radius:99px;border:2px solid var(--c);background:#fff;color:#231629;font-weight:500;translate:-50% -100%;cursor:grab;box-shadow:0 2px 8px #1407124d}#tags button[data-drag=raise]{padding:3px 8px;cursor:ns-resize}#tags button.on{background:var(--c);color:#fff}#tags button.talk{box-shadow:0 0 0 5px color-mix(in srgb,var(--c) 45%,transparent)}#tags button.left{translate:0 -50%}#tags button.right{translate:-100% -50%}#tags span{translate:-50% -100%;color:#231629;background:#ffffffd9;padding:1px 6px;border-radius:6px}
 #stage .grab{cursor:grab}#view.draw,#view.draw *{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
-#where{font-weight:700}#cue{font-size:17px;max-height:3em;overflow:hidden}#cue:empty{display:none}
-#msg{min-height:1.5em}
 </style>
 <header>
   <h1 hidden>Hearabouts</h1>
-  <input id="name" type="text" maxlength="80" aria-label="Story name" autocomplete="off">
+  <div class="hud"><details id="menu"><summary class="ico" aria-label="Story menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary><div class="pop"><button id="new">New story</button><label class="file">Open a project<input id="open" type="file" accept=".json,application/json"></label><button id="saveP">Save project</button><button id="chal">Try the first scene challenge</button></div></details>
+  <input id="name" type="text" maxlength="80" aria-label="Story name" autocomplete="off"></div>
+  <div id="scenes" class="hud"><button id="sceneBack" class="ico" aria-label="Previous scene"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l-6 6 6 6"/></svg></button><select id="scenePick" aria-label="Scene"></select><button id="sceneOn" class="ico" aria-label="Next scene"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6l6 6-6 6"/></svg></button><button id="sceneAdd" class="ico" aria-label="Add a scene" title="Add a scene"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
   <span class="gap"></span>
-  <button id="undo">Undo</button><button id="redo">Redo</button>
-  <button id="script">Script</button><button id="new">New</button><label class="file">Open<input id="open" type="file" accept=".json,application/json"></label><button id="saveP">Save project</button>
-  <button id="export" class="main">Export audio</button>
+  <div id="back" class="hud"><button id="undo" class="ico" aria-label="Undo" title="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a5 5 0 0 1 0 10h-2"/></svg></button><button id="redo" class="ico" aria-label="Redo" title="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 7l5 5-5 5M20 12H10a5 5 0 0 0 0 10h2"/></svg></button></div><div class="hud"><button id="script">Script</button><button id="export" class="main">Export<span class="wide"> audio</span></button></div>
 </header>
 <div id="work">
 <section id="map" aria-label="Room">
-  <div id="scenes" class="row"><button id="sceneBack" aria-label="Previous scene">‹</button><select id="scenePick" aria-label="Scene"></select><button id="sceneOn" aria-label="Next scene">›</button><button id="sceneAdd">Add a scene</button><div class="seg" role="group" aria-label="View"><button data-look-to="plan" aria-pressed="true">Plan</button><button data-look-to="orbit" aria-pressed="false">3D</button><button data-look-to="seat" aria-pressed="false">My seat</button></div><label class="row quiet"><input type="checkbox" id="playOn" checked>Play on into the next scene</label></div>
   <div id="view" data-look="plan"><svg id="stage" role="group" aria-label="Floor plan. Select a voice or yourself, then use the arrow keys to move."></svg><canvas id="solid" tabindex="0" role="img" hidden></canvas><div id="tags" hidden></div></div>
-  <div><div id="off" role="group" aria-label="People offstage" hidden></div><p id="cue"></p><div id="say"><p id="where"></p><p id="msg" role="status" class="quiet"></p></div></div>
+  <div id="hud"><p id="cue"></p><div id="off" role="group" aria-label="People offstage" hidden></div><div id="say"><p id="where"></p><p id="msg" role="status"></p></div>
+    <div class="hud" role="group" aria-label="View"><button data-look-to="plan" aria-pressed="true">Plan</button><button data-look-to="orbit" aria-pressed="false">3D</button><button data-look-to="seat" aria-pressed="false">My seat</button><button id="fit" class="ico" aria-label="Fit the room in view" title="Fit the room in view" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><button id="more" class="ico" aria-label="Settings" title="Settings" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9M16 7m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M8 17m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0"/></svg></button></div></div>
 </section>
 <style>
-#side{background:var(--field);padding:12px 16px 20px;overflow-y:auto}
-#tabs{display:grid;grid-template-columns:repeat(5,auto);gap:4px;margin-bottom:14px}#tabs button{padding:0 4px;border-color:transparent;background:transparent}#tabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
+#side{width:318px;align-self:start;max-height:100%;overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;background:var(--panel);border-radius:20px;padding:0 16px 18px;box-shadow:var(--lift);--field:light-dark(#f1ebf3,#33263a)}
+#sideX{display:none}@media(max-width:860px){#sideX{display:grid;place-items:center;width:100%;min-height:26px;border:0;background:none;padding:0}#sideX::after{content:'';width:52px;height:5px;border-radius:5px;background:var(--line)}}#tabs{display:grid;grid-template-columns:repeat(5,auto);gap:2px;position:sticky;top:0;z-index:2;background:var(--panel);padding:10px 0 8px;margin:0 -6px 6px}#tabs button{padding:0 4px;border-color:transparent;background:transparent;border-radius:12px}#tabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
 #side section{display:grid;gap:12px}
 #side label.f{display:grid;gap:2px;font-size:14px}#side label.f span{display:flex;justify-content:space-between;gap:8px}#side label.c{display:flex;gap:8px;align-items:center;font-size:15px}
 #side select,#side input[type=text]{width:100%;font-size:16px}
@@ -76,7 +82,7 @@ header .gap{flex:1}
 hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 </style>
 <aside id="side" aria-label="Settings">
-  <div id="tabs" role="tablist"><button role="tab" data-tab="voice">Voice</button><button role="tab" data-tab="clip">Clip</button><button role="tab" data-tab="moves">Moves</button><button role="tab" data-tab="ear">You</button><button role="tab" data-tab="room">Scene</button></div>
+  <button id="sideX" aria-label="Close settings"></button><div id="tabs" role="tablist"><button role="tab" data-tab="voice">Voice</button><button role="tab" data-tab="clip">Clip</button><button role="tab" data-tab="moves">Moves</button><button role="tab" data-tab="ear">You</button><button role="tab" data-tab="room">Scene</button></div>
 
   <section data-panel="voice">
     <button id="rec" class="main">Record this voice</button>
@@ -119,16 +125,13 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
     <label class="f"><span>Direction I face <output id="eFO"></output></span><input id="eF" type="range" min="0" max="359" step="1"></label>
     <label class="f"><span>My ear height <output id="eZO"></output></span><input id="eZ" type="range" min="0.2" max="2.4" step="0.05"></label>
     <label class="f"><span>Overall volume <output id="volO"></output></span><input id="vol" type="range" min="0" max="3" step="0.05"></label>
-    <hr><h2>First scene challenge</h2>
-    <p class="quiet">Can a new person make a two-voice scene in 10 minutes without help? This opens an empty scene and starts a clock. Undo brings your work back.</p>
-    <button id="chal">Start the challenge</button>
     <ol id="goals" hidden></ol><p id="clock" hidden></p>
   </section>
 
   <section data-panel="room">
     <label class="f">Scene name<input id="sName" type="text" maxlength="80" autocomplete="off"></label>
     <p id="setting" class="quiet" hidden></p>
-    <div class="two"><button id="sceneSplit">Split here</button><button id="sceneJoin">Join to next</button></div><button id="sceneDel">Delete this scene</button><hr>
+    <div class="two"><button id="sceneSplit">Split here</button><button id="sceneJoin">Join to next</button></div><button id="sceneDel">Delete this scene</button><label class="c"><input type="checkbox" id="playOn" checked>Play on into the next scene</label><hr>
     <select id="preset" aria-label="Room type"></select><select id="sameRoom" aria-label="Copy a room"></select>
     <label class="f"><span>Width <output id="wO"></output></span><input id="w" type="range" min="2" max="40" step="0.5"></label>
     <label class="f"><span>Depth <output id="dO"></output></span><input id="d" type="range" min="2" max="30" step="0.5"></label>
@@ -143,13 +146,15 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 </div>
 
 <style>
-#dock{border-top:1px solid var(--line);background:var(--bg)}
-#bar{padding:8px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#dock{background:var(--panel);--bg:light-dark(#ffffff,#221927);border-radius:20px;box-shadow:var(--lift)}
+#bar{padding:8px 10px;display:flex;gap:4px;align-items:center;overflow-x:auto;scrollbar-width:none}#bar>*{flex:none}#bar button:not(.main),#bar select{border-color:transparent;background:transparent}#bar button:hover:not(:disabled,.main,.on,[aria-pressed=true]),#bar select:hover{background:var(--field)}#bar button[aria-pressed=true]:not(.on){background:var(--ink)}#bar .on{background:var(--hot)!important}#bar .ico{width:40px;padding:0;display:grid;place-items:center}#bar .gap{flex:1}#bar i{width:1px;height:24px;background:var(--line);margin:0 6px}
+#play{min-width:86px;border-radius:14px}#recQ::before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--hot);margin-right:7px}
+#grip{position:absolute;left:0;right:0;top:-8px;height:16px;cursor:ns-resize;touch-action:none;display:grid;place-items:center}#grip::after{content:'';width:44px;height:4px;border-radius:4px;background:var(--line);margin-top:5px}#grip:hover::after,#grip:focus-visible::after{background:var(--soft)}
 #time{font-weight:700;font-variant-numeric:tabular-nums;min-width:104px}
-#zoom{width:110px}
-#tl{overflow:auto;position:relative;border-top:1px solid var(--line);--head:178px;outline-offset:-3px}
+#zoom{width:96px}
+#tl{overflow:auto;overscroll-behavior:contain;position:relative;height:var(--tlh,190px);border-top:1px solid var(--line);border-radius:0 0 20px 20px;--head:178px;outline-offset:-3px}#dock.shut #tl{display:none}
 #in{position:relative;min-width:100%}
-.tr{display:flex;border-bottom:1px solid var(--line);height:70px}.tr.rule{height:26px;border:0}.tr.you{height:34px}
+.tr{display:flex;border-bottom:1px solid var(--line);height:64px}.tr.rule{height:26px;border:0}.tr.you{height:34px}
 .hd{position:sticky;left:0;z-index:3;width:var(--head);flex:none;background:var(--bg);border-right:1px solid var(--line);padding:4px 8px 4px 16px;display:grid;align-content:center;gap:3px;border-left:6px solid transparent;cursor:pointer}
 .hd.sel{background:var(--field)}.hd b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .hd span{display:flex;gap:4px}.hd button{min-height:26px;padding:0 9px;font-size:13px;border-radius:6px}
@@ -163,19 +168,23 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 .st{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--c) 16%,transparent)}.st s{position:absolute;top:0;bottom:0;width:9px;cursor:ew-resize;touch-action:none;background:var(--c);opacity:.35}.st s:hover{opacity:1}.st s:first-child{left:0}.st s:last-child{right:0}
 .ky{position:absolute;bottom:3px;width:20px;height:18px;margin-left:-10px;min-height:0;padding:0;border:0;background:none;cursor:ew-resize;touch-action:none}.ky::after{content:'';position:absolute;left:5px;top:4px;width:10px;height:10px;transform:rotate(45deg);background:var(--bg);border:2px solid var(--c)}.ky.sel::after{background:var(--c)}
 .you .ky{bottom:8px}
+#tlShow svg{transition:rotate .2s}.shut #tlShow svg{rotate:180deg}.shut #bar{padding-block:8px}
 #ph{position:absolute;top:0;bottom:0;left:0;width:2px;background:var(--hot);z-index:2;pointer-events:none}
-@media(min-width:861px){html,body{height:100%}body{display:grid;grid-template-rows:auto minmax(0,1fr) auto}#work{min-height:0}#map,#side{min-height:0}#tl{max-height:min(32vh,270px)}#say{display:flex;gap:4px 16px;flex-wrap:wrap;align-items:baseline}}
-@media(max-width:860px){body{display:flex;flex-direction:column}#work{display:contents}#map{order:1}#dock{order:2}#side{order:3;border-top:1px solid var(--line)}#map{padding-inline:12px}#view{height:clamp(260px,76vw,46vh)}#sceneAdd{order:9}#tl{--head:118px}.hd{padding-left:8px}}
+@media(max-width:1180px){.wide{display:none}#side{width:300px}}
+@media(max-width:860px){body{gap:8px}header{flex-wrap:wrap;gap:8px}#name{width:clamp(90px,33vw,260px);font-size:17px}#name{width:calc(100vw - 262px);max-width:300px}#scenes{order:3}#back{order:4;margin-left:auto}header .gap{flex:1 0 0}#scenePick{max-width:44vw}#hud{grid-template-columns:minmax(0,1fr)}#hud>.hud{justify-self:end;grid-row:3}#say>*{font-size:14px;padding:4px 10px}#msg{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#side{position:fixed;z-index:4;left:0;right:0;bottom:0;width:auto;max-height:62dvh;border-radius:22px 22px 0 0;padding-bottom:max(18px,env(safe-area-inset-bottom))}#tl{--head:112px;height:min(var(--tlh,150px),30dvh)}.hd{padding-left:8px}.hd button{padding:0 6px}}
+@media(max-height:560px){#tl{height:min(var(--tlh,110px),26dvh)}#msg{display:none}}
 </style>
 <section id="dock" aria-label="Timeline">
+  <div id="grip" role="separator" aria-orientation="horizontal" aria-label="Timeline height" tabindex="0"></div>
   <div id="bar">
-    <button id="play" class="main">Play</button><button id="start" aria-label="Back to the start">Start</button><span id="time"></span>
-    <button id="recM" aria-pressed="false">Record movement</button><button id="drawM" aria-pressed="false">Draw a path</button><button id="clearM">Clear movement</button>
+    <button id="play" class="main">Play</button><button id="start" class="ico" aria-label="Back to the start" title="Back to the start"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M19 5l-9 7 9 7z"/></svg></button><span id="time"></span><i></i>
+    <button id="recQ">Record voice</button><button id="recM" aria-pressed="false">Record movement</button><button id="drawM" aria-pressed="false">Draw a path</button><button id="clearM">Clear movement</button><i></i>
     <button id="split">Split</button><button id="dup">Duplicate</button><button id="del">Delete</button>
-    <label class="row quiet">Zoom<input id="zoom" type="range" min="8" max="160" step="1"></label>
+    <span class="gap"></span><button id="addT">Add a voice</button><select id="bring" aria-label="Bring someone from the cast into this scene"></select>
+    <label class="row quiet">Zoom<input id="zoom" type="range" min="8" max="160" step="1"></label><button id="tlShow" class="ico" aria-label="Show or hide the timeline" title="Show or hide the timeline" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
   </div>
   <div id="tl"><div id="in"><div id="rows"></div><div id="ph"></div></div></div>
-  <div class="row" style="margin:8px 16px"><button id="addT">Add a voice</button><select id="bring" aria-label="Bring someone from the cast into this scene"></select></div>
 </section>
 <style>
 dialog{border:0;padding:0;border-radius:14px;width:min(1080px,calc(100vw - 24px));height:min(760px,calc(100dvh - 24px));max-width:none;max-height:none;background:var(--bg);color:var(--ink);overflow:hidden}

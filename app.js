@@ -198,7 +198,7 @@ function setPose(id, p) {
 }
 
 // ---------- Floor plan ----------
-let map = { s: 50, x: 0, y: 0 }, drag = null, stroke = null;
+let map = { s: 50, x: 0, y: 0 }, flat = { zoom: 1, x: 0, y: 0 }, drag = null, stroke = null;
 const px = p => [map.x + p.x * map.s, map.y - p.y * map.s];
 const at = e => { const r = $('stage').getBoundingClientRect(); return { x: (e.clientX - r.left - map.x) / map.s, y: (map.y - e.clientY + r.top) / map.s }; };
 let when = new Map(); // who is in the room, and at what times
@@ -207,13 +207,13 @@ const present = (id, t) => (when.get(id) || []).some(r => t >= r.a && t < r.b) |
 function draw() { if (look === 'plan') drawPlan(); else drawSolid(); tellWhere(); }
 function drawPlan() {
   const svg = $('stage'), W = svg.clientWidth || 600, H = svg.clientHeight || 360, r = P.room, t = now();
-  const s = Math.min((W - 28) / r.w, (H - 28) / r.d); map = { s, x: (W - r.w * s) / 2, y: (H + r.d * s) / 2 };
+  const fw = W * (1 - pad.l - pad.r), fh = H * (1 - pad.t - pad.b), s = Math.min((fw - 44) / r.w, (fh - 44) / r.d) * flat.zoom; map = { s, x: W * pad.l + (fw - r.w * s) / 2 + flat.x, y: H * pad.t + (fh + r.d * s) / 2 + flat.y };
   const x0 = map.x, y0 = map.y - r.d * s, step = Math.max(r.w, r.d) > 14 ? 5 : 1; let grid = '';
   for (let i = step; i < r.w; i += step) grid += `M${x0 + i * s} ${y0}V${map.y}`;
   for (let i = step; i < r.d; i += step) grid += `M${x0} ${map.y - i * s}H${x0 + r.w * s}`;
   const e = pose('ear', t), [ex, ey] = px(e);
   const line = w => `M${w.keys.map(k => px(k).map(n => n.toFixed(1)).join(' ')).join('L')}`;
-  let html = `<rect x="${x0}" y="${y0}" width="${r.w * s}" height="${r.d * s}" fill="${FLOOR[r.floor]}" stroke="${r.open ? 'none' : FLOOR[r.walls]}" stroke-width="16" paint-order="stroke"/>
+  let html = `${r.open ? `<rect width="${W}" height="${H}" fill="${FLOOR[r.floor]}"/>` : ''}<rect x="${x0}" y="${y0}" width="${r.w * s}" height="${r.d * s}" fill="${FLOOR[r.floor]}" stroke="${r.open ? 'none' : FLOOR[r.walls]}" stroke-width="16" paint-order="stroke"/>
     ${r.open ? '' : `<rect x="${x0}" y="${y0}" width="${r.w * s}" height="${r.d * s}" fill="none" stroke="${DARK}" stroke-width="2"/>`}<path d="${grid}" stroke="${DARK}" stroke-opacity=".13"/>${(P.places || []).map(q => { const [x, y] = px(q); return `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" rx="3" fill="#fff" fill-opacity=".8" stroke="${DARK}" stroke-width="1.5"/><text x="${x}" y="${y + 22}" text-anchor="middle" fill="${DARK}" fill-opacity=".8">${esc(q.name)}</text>`; }).join('')}`;
   if (sel.who !== 'ear' && track(sel.who)) {
     const v = pose(sel.who, t), [vx, vy] = px(v); let b = '';
@@ -249,14 +249,14 @@ function tellWhere() {
 }
 // ---------- 3D and seat views ----------
 let look = 'plan', solid = null; const tags = new Map(), fingers = new Map();
-const parts3 = c => c.match(/[\d.]+/g).slice(0, 3).map(k => k / 255), colorOf = () => parts3(getComputedStyle(document.body).backgroundColor), inkOf = () => parts3(getComputedStyle(document.body).color);
-function setLook(to) {
-  if (to !== 'plan' && !solid) { try { solid = createView($('solid')); } catch { say('This browser cannot show 3D. The plan still does everything.'); to = 'plan'; } }
-  look = to; try { localStorage.setItem('hearabouts.view', to); } catch { /* not kept */ }
+const HOUSE = [0.165, 0.063, 0.153], PALE = '#f6eef7';
+function setLook(to, quietly = false) {
+  if (to !== 'plan' && !solid) { try { solid = createView($('solid')); } catch { if (!quietly) say('This browser cannot show 3D. The plan still does everything.'); quietly = true; to = 'plan'; } }
+  look = to; coast = null; if (!quietly) keep('view', to);
   $('stage').style.display = to === 'plan' ? '' : 'none'; $('solid').hidden = $('tags').hidden = to === 'plan'; $('view').dataset.look = to;
   document.querySelectorAll('[data-look-to]').forEach(b => b.setAttribute('aria-pressed', b.dataset.lookTo === to));
   $('solid').setAttribute('aria-label', to === 'seat' ? 'The view from your seat. Left and right arrows turn your head, up and down step forwards and back.' : 'The room in 3D. Arrow keys turn it, plus and minus zoom. Use the name tags to move people.');
-  draw(); if (to === 'orbit') say('Drag the room to turn it, and scroll or pinch to zoom. Drag the ↕ beside a name to raise someone.'); else if (to === 'seat') say('This is what you see from where you sit. Drag to turn your head.');
+  flat = { zoom: 1, x: 0, y: 0 }; draw(); if (quietly) return; if (to === 'plan') say(''); else if (to === 'orbit') say('Drag the room to turn it, or with Shift to slide it. Scroll or pinch to zoom. Drag the ↕ beside a name to raise someone.'); else if (to === 'seat') say('This is what you see from where you sit. Drag to turn your head.');
 }
 const shownPeople = t => P.tracks.filter(x => x.id === sel.who || held[x.id] || present(x.id, t));
 const speakingNow = (k, t) => audible(k) && (playing || recording) && k.clips.some(c => t >= c.start && t < M.clipEnd(c));
@@ -268,10 +268,10 @@ function soundPaths(v, e) {
 }
 function drawSolid() {
   const t = now(), r = P.room, seat = look === 'seat', e = pose('ear', t), ground = w => w.keys.map(k => [k.x, k.y, 0.03]), lines = [], people = shownPeople(t).map(k => ({ id: k.id, ...pose(k.id, t), color: COLORS[k.color], alpha: present(k.id, t) ? 1 : 0.35, selected: sel.who === k.id, talking: speakingNow(k, t) }));
-  if (!seat) for (const w of [P.ear, ...shownPeople(t)]) if (w.keys.length > 1) lines.push({ points: ground(w), color: w === P.ear ? BLUE : COLORS[w.color], width: 1.8 });
+  if (!seat) for (const w of [P.ear, ...shownPeople(t)]) if (w.keys.length > 1) lines.push({ points: ground(w), color: w === P.ear ? BLUE : COLORS[w.color], width: 1.1 });
   if (stroke) lines.push({ points: stroke.map(p => [p.x, p.y, 0.04]), color: DARK, width: 2.6 });
-  const s = people.find(p => p.selected); if (s && !seat) { for (const points of soundPaths(s, e)) lines.push({ points, color: inkOf(), alpha: 0.32, width: 0.8 }); lines.push({ points: [[s.x, s.y, s.z], [e.x, e.y, e.z]], color: s.color, width: 1.6 }); }
-  solid.draw({ room: r, floor: FLOOR[r.floor], wall: FLOOR[r.walls], ceiling: FLOOR[r.ceiling], sky: r.open ? (matchMedia('(prefers-color-scheme:dark)').matches ? [0.1, 0.13, 0.2] : [0.78, 0.88, 0.94]) : seat ? [0.1, 0.08, 0.11] : colorOf(), ink: inkOf(), seat, people, ear: { ...e, color: BLUE, selected: sel.who === 'ear' }, lines, places: P.places || [] });
+  const s = people.find(p => p.selected); if (s && !seat) { for (const points of soundPaths(s, e)) lines.push({ points, color: PALE, alpha: 0.55, width: 0.45 }); lines.push({ points: [[s.x, s.y, s.z], [e.x, e.y, e.z]], color: s.color, width: 1 }); }
+  solid.pad = pad; solid.draw({ room: r, floor: FLOOR[r.floor], wall: FLOOR[r.walls], ceiling: FLOOR[r.ceiling], sky: r.open ? (matchMedia('(prefers-color-scheme:dark)').matches ? [0.1, 0.13, 0.2] : [0.78, 0.88, 0.94]) : seat ? [0.1, 0.08, 0.11] : HOUSE, ink: PALE, seat, people, ear: { ...e, color: BLUE, selected: sel.who === 'ear' }, lines, places: P.places || [] });
   drawTags(people, e, seat);
 }
 const tagWide = text => text.length * 8.2 + 26;
@@ -313,27 +313,29 @@ function grabbed(e) {
 const inRoom = p => ({ x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) }), topOf = id => (P.room.open ? 6 : Math.min(12, P.room.h - 0.1));
 
 $('view').addEventListener('pointerdown', e => {
-  if (e.button) return; const p = spotAt(e); fingers.set(e.pointerId, inView(e));
-  if (fingers.size === 2 && look !== 'plan') { if (drag?.id) delete held[drag.id]; drag = null; stroke = null; return; }
+  if (narrow.matches && !$('side').hidden) { openSide(false); return; }
+  if (e.button && !(e.button === 2 && look === 'orbit')) return; coast = null; const p = spotAt(e); fingers.set(e.pointerId, inView(e));
+  if (fingers.size === 2) { if (drag?.id) delete held[drag.id]; drag = null; stroke = null; return; }
   if (aim) {
     e.preventDefault(); if (!p) return say('Click on the floor.'); const { cue: c, place: named } = aim, spot = inRoom(p);
     if (named) { P.places = [...P.places.filter(q => q.name !== named), { name: named, ...spot }]; act(c, spotFor(c) || spot, `The ${named} is on the map now, and ${track(c.who).name} walks to it.`); } else act(c, spot);
     nextCueSoon(); return;
   }
   if (drawing) { e.preventDefault(); if (!p) return; stroke = [inRoom(p)]; $('view').setPointerCapture(e.pointerId); return; }
-  const what = grabbed(e); if (!what && look === 'plan') return; e.preventDefault(); $('view').setPointerCapture(e.pointerId);
-  if (!what) { drag = { what: 'camera', last: inView(e) }; $('solid').focus({ preventScroll: true }); return; }
+  const what = e.button ? null : grabbed(e); e.preventDefault(); $('view').setPointerCapture(e.pointerId);
+  if (!what) { drag = { what: 'camera', last: inView(e), slide: look === 'orbit' && (e.shiftKey || e.button === 2), v: [0, 0], at: e.timeStamp }; if (look !== 'plan') $('solid').focus({ preventScroll: true }); return; }
   const id = what === 'turn' ? 'ear' : what === 'raise' ? sel.who : what, w = pose(id, now()), z = look === 'plan' ? 0 : w.z * 0.6, q = spotAt(e, z) || w;
   if (what !== 'raise' && what !== 'turn') select(id); drag = { what, id, z, dx: w.x - q.x, dy: w.y - q.y, z0: whoOf(id).z, y0: e.clientY, unit: look === 'plan' ? 0 : solid.scale([w.x, w.y, w.z]), moved: false };
 });
 $('view').addEventListener('pointermove', e => {
   const here2 = inView(e);
-  if (fingers.has(e.pointerId)) { if (fingers.size === 2 && look === 'orbit') { const [f, g] = [...fingers.values()], was = Math.hypot(f[0] - g[0], f[1] - g[1]); fingers.set(e.pointerId, here2); const [m, n] = [...fingers.values()], is = Math.hypot(m[0] - n[0], m[1] - n[1]); if (was > 10) solid.zoom(is / was); draw(); return; } fingers.set(e.pointerId, here2); }
+  if (fingers.has(e.pointerId)) { if (fingers.size === 2 && look !== 'seat') { const [f, g] = [...fingers.values()], was = Math.hypot(f[0] - g[0], f[1] - g[1]); fingers.set(e.pointerId, here2); const [m, n] = [...fingers.values()], is = Math.hypot(m[0] - n[0], m[1] - n[1]), mid = [(m[0] + n[0]) / 2, (m[1] + n[1]) / 2]; slideBy([(f[0] + g[0]) / 2, (f[1] + g[1]) / 2], mid); if (was > 10) zoomAt(is / was, ...mid); return; } fingers.set(e.pointerId, here2); }
   if (stroke) { const p = spotAt(e); if (!p) return; const q = inRoom(p), l = stroke.at(-1); if (Math.hypot(q.x - l.x, q.y - l.y) > 0.05) { stroke.push(q); draw(); } return; }
   if (!drag) return;
   if (drag.what === 'camera') {
     const dx = here2[0] - drag.last[0], dy = here2[1] - drag.last[1]; drag.last = here2; if (!dx && !dy) return;
-    if (look === 'orbit') solid.spin(dx, dy); else { solid.tilt(dy); const w = pose('ear', now()); drag.id = 'ear'; drag.moved = true; held.ear = { ...w, f: (w.f - dx * 0.25 + 360) % 360 }; if (recMove && playing && !take) take = { id: 'ear', keys: [] }; if (!playing) place(); }
+    if (look === 'plan' || drag.slide) return slideBy([here2[0] - dx, here2[1] - dy], here2);
+    if (look === 'orbit') { solid.spin(dx, dy); const dt = Math.max(1, e.timeStamp - drag.at); drag.at = e.timeStamp; drag.v = [drag.v[0] * 0.5 + (dx / dt) * 8, drag.v[1] * 0.5 + (dy / dt) * 8]; } else { solid.tilt(dy); const w = pose('ear', now()); drag.id = 'ear'; drag.moved = true; held.ear = { ...w, f: (w.f - dx * 0.25 + 360) % 360 }; if (recMove && playing && !take) take = { id: 'ear', keys: [] }; if (!playing) place(); }
     draw(); return;
   }
   const w = pose(drag.id, now()); drag.moved = true;
@@ -355,21 +357,66 @@ function drop() {
     return;
   }
   if (!drag) return;
-  const { id, moved, what } = drag; drag = null;
+  const { id, moved, what, v: v0, at: since } = drag; drag = null;
   if (take) return endTake();
   if (what === 'raise') { commit(); return; }
-  if (what === 'camera' && !id) return;
+  if (what === 'camera' && !id) { if (v0 && !calm.matches && Math.hypot(...v0) > 1.5 && performance.now() - since < 60) coast = v0; return; }
   if (moved && held[id]) { const p = held[id], had = whoOf(id).keys.length; delete held[id]; setPose(id, p); commit(had ? `${id === 'ear' ? 'You' : whoOf(id).name} will be here by ${clock(now())}.` : ''); }
   delete held[id]; refresh();
 }
 for (const n of ['pointerup', 'pointercancel']) $('view').addEventListener(n, e => { fingers.delete(e.pointerId); drop(); });
-$('view').addEventListener('wheel', e => { if (look !== 'orbit') return; e.preventDefault(); solid.zoom(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015))); draw(); }, { passive: false });
-$('solid').addEventListener('dblclick', () => { if (look === 'orbit') { solid.home(); draw(); } });
+/** Zooms about a point on screen, so what is under the pointer stays there. */
+function zoomAt(k, x, y) {
+  if (look === 'seat') return;
+  if (look === 'plan') { const z = clamp(flat.zoom * k, 0.5, 20), f = z / flat.zoom, before = [(x - map.x) / map.s, (map.y - y) / map.s]; flat.zoom = z; drawPlan(); flat.x += x - (map.x + before[0] * map.s); flat.y += y - (map.y - before[1] * map.s); if (f !== 1) draw(); }
+  else { const a = solid.level(x, y); solid.zoom(k); draw(); const b = solid.level(x, y); if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 60) { solid.pan(a.x - b.x, a.y - b.y); draw(); } }
+  fitUi();
+}
+function slideBy(a, b) {
+  if (look === 'plan') { flat.x += b[0] - a[0]; flat.y += b[1] - a[1]; } else { const p = solid.level(...a), q = solid.level(...b); if (!p || !q) return; const d = [p.x - q.x, p.y - q.y]; if (Math.hypot(...d) < 40) solid.pan(...d); }
+  draw(); fitUi();
+}
+function fitView() { flat = { zoom: 1, x: 0, y: 0 }; if (solid) { const { yaw, pitch } = solid.cam; solid.home(); if (look === 'orbit') Object.assign(solid.cam, { yaw, pitch }); } draw(); fitUi(); }
+const fitUi = () => { $('fit').hidden = look === 'seat' || (look === 'plan' ? flat.zoom === 1 && !flat.x && !flat.y : solid.cam.zoom === 1 && !solid.cam.at[0] && !solid.cam.at[1]); };
+$('fit').onclick = fitView;
+$('view').addEventListener('wheel', e => { if (look === 'seat') return; e.preventDefault(); zoomAt(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015)), ...inView(e)); }, { passive: false });
+$('view').addEventListener('contextmenu', e => { if (look === 'orbit') e.preventDefault(); });
+$('view').addEventListener('dblclick', e => { if (!e.target.closest('[data-drag]')) { if (look === 'orbit') solid.home(); fitView(); } });
+
+// ---------- Panels that float over the room ----------
+const calm = matchMedia('(prefers-reduced-motion:reduce)'), narrow = matchMedia('(max-width:860px)');
+let pad = { l: 0, r: 0, t: 0, b: 0 }, goal = pad, coast = null;
+/** How much of the window the panels cover. The room settles into what is left. */
+function measure() {
+  const W = innerWidth, H = innerHeight, side = $('side'), on = !side.hidden && !narrow.matches;
+  goal = { l: 0, r: on ? (W - side.getBoundingClientRect().left) / W : 0, t: document.querySelector('header').getBoundingClientRect().bottom / H, b: (H - $('dock').getBoundingClientRect().top + (narrow.matches ? 96 : $('off').hidden ? 0 : 36)) / H };
+}
+/** One step of any gliding: panels opening, or a room still turning. True while something moves. */
+function glide() {
+  let go = false;
+  if (coast) { solid.spin(...coast); coast = coast.map(v => v * 0.93); if (Math.hypot(...coast) < 0.15 || look !== 'orbit') coast = null; go = true; }
+  if (Object.keys(goal).some(k => Math.abs(goal[k] - pad[k]) > 0.0005)) { const k = calm.matches ? 1 : 0.22; pad = Object.fromEntries(Object.entries(pad).map(([n, v]) => [n, Math.abs(goal[n] - v) < 0.002 ? goal[n] : v + (goal[n] - v) * k])); go = true; }
+  return go;
+}
+const keep = (k, v) => { try { localStorage.setItem(`hearabouts.${k}`, v); } catch { /* not kept */ } }, kept2 = k => { try { return localStorage.getItem(`hearabouts.${k}`); } catch { return null; } };
+function openSide(on, remember = true) { $('side').hidden = !on; $('more').setAttribute('aria-pressed', on); if (remember && !narrow.matches) keep('side', on ? 1 : 0); measure(); }
+$('more').onclick = () => openSide($('side').hidden); $('sideX').onclick = () => { openSide(false); $('more').focus(); };
+function setDock(h, remember = true) { const shut = h < 50; $('dock').classList.toggle('shut', shut); $('tlShow').setAttribute('aria-expanded', !shut); if (!shut) $('dock').style.setProperty('--tlh', `${Math.round(clamp(h, 60, innerHeight * 0.6))}px`); if (remember) keep('dock', shut ? 0 : Math.round(h)); measure(); }
+const tlH = () => ($('dock').classList.contains('shut') ? 0 : $('tl').offsetHeight); let tall = 190;
+$('tlShow').onclick = () => { if (tlH()) { tall = tlH(); setDock(0); } else { setDock(tall); rows(); } };
+$('grip').addEventListener('pointerdown', e => {
+  e.preventDefault(); const y = e.clientY, h = tlH(), g = $('grip'), move = v => setDock(h + y - v.clientY); g.setPointerCapture(e.pointerId); g.addEventListener('pointermove', move);
+  const end = () => { g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', end); g.removeEventListener('pointercancel', end); rows(); frameUi(); }; g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+});
+$('grip').addEventListener('dblclick', () => $('tlShow').click());
+$('grip').addEventListener('keydown', e => { const k = { ArrowUp: 24, ArrowDown: -24 }[e.key]; if (k) { e.preventDefault(); setDock(Math.max(tlH(), k > 0 ? 40 : 0) + k); } });
+$('recQ').onclick = () => { if (sel.who === 'ear' && P.tracks[0]) select(P.tracks[0].id); $('rec').click(); };
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu')) $('menu').open = false; }); $('menu').querySelector('.pop').addEventListener('click', e => { if (e.target.closest('button')) $('menu').open = false; }); $('menu').addEventListener('keydown', e => { if (e.key === 'Escape') { $('menu').open = false; $('menu').querySelector('summary').focus(); } });
 document.querySelectorAll('[data-look-to]').forEach(b => { b.onclick = () => setLook(b.dataset.lookTo); });
 setInterval(() => { if (take && playing && drag) { const p = held[take.id]; take.keys.push({ t: now(), x: p.x, y: p.y, f: p.f }); } }, 33);
 $('solid').addEventListener('keydown', e => {
   const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
-  if (look === 'orbit') { if (k) solid.spin(k[0] * 20, -k[1] * 14); else if (e.key === '+' || e.key === '=') solid.zoom(1.15); else if (e.key === '-') solid.zoom(1 / 1.15); else return; e.preventDefault(); draw(); return; }
+  if (look === 'orbit') { if (k) solid.spin(k[0] * 20, -k[1] * 14); else if (e.key === '+' || e.key === '=') solid.zoom(1.15); else if (e.key === '-') solid.zoom(1 / 1.15); else return; e.preventDefault(); draw(); fitUi(); return; }
   if (!k) return; e.preventDefault(); const p = pose('ear', now()), f = (p.f * Math.PI) / 180; sel = { who: 'ear', clip: null, key: null };
   setPose('ear', k[0] ? { ...p, f: (p.f + k[0] * 10 + 360) % 360 } : { ...p, ...inRoom({ x: p.x + Math.sin(f) * 0.25 * k[1], y: p.y + Math.cos(f) * 0.25 * k[1] }) }); commit();
 });
@@ -445,7 +492,7 @@ $('tl').addEventListener('click', e => {
   const t = track(b.dataset.mute || b.dataset.solo), k = b.dataset.mute ? 'mute' : 'solo'; t[k] = !t[k]; commit();
 });
 $('tl').addEventListener('focusin', e => { const c = e.target.closest('[data-clip]'); if (c && !td && sel.clip !== c.dataset.clip && e.target.matches(':focus-visible')) { pickClip(c.dataset.clip); document.querySelector(`[data-clip="${c.dataset.clip}"]`)?.focus(); } });
-function select(id) { if (sel.who === id && !sel.clip && !sel.key) { if (id === 'ear' ? tab !== 'ear' : tab !== 'voice') showTab(id === 'ear' ? 'ear' : 'voice'); return; } sel = { who: id, clip: null, key: null }; showTab(id === 'ear' ? 'ear' : 'voice'); refresh(true); }
+function select(id) { if (sel.who === id && !sel.clip && !sel.key) { if (!narrow.matches && $('side').hidden && look !== 'seat') openSide(true); if (id === 'ear' ? tab !== 'ear' : tab !== 'voice') showTab(id === 'ear' ? 'ear' : 'voice'); return; } sel = { who: id, clip: null, key: null }; showTab(id === 'ear' ? 'ear' : 'voice'); refresh(true); }
 function pickClip(id) { sel = { who: clipOf(id)[0].id, clip: id, key: null }; showTab('clip'); refresh(true); }
 
 function splitHere() {
@@ -490,7 +537,7 @@ function warn(list) { $('warn').hidden = !list.length; $('warn').innerHTML = lis
 
 function recordingUi(on) {
   for (const id of ['level', 'scLevel']) $(id).hidden = !on;
-  $('rec').textContent = on ? 'Stop recording' : 'Record this voice'; $('rec').classList.toggle('on', on);
+  $('rec').textContent = on ? 'Stop recording' : 'Record this voice'; $('recQ').textContent = on ? 'Stop recording' : 'Record voice'; for (const id of ['rec', 'recQ']) $(id).classList.toggle('on', on);
   $('scRec').textContent = on ? 'Stop' : 'Record'; $('scRec').classList.toggle('on', on);
 }
 /** `line` is a script line to record; leave it out for a free take on the selected voice. */
@@ -596,7 +643,7 @@ $('follow').onclick = () => { selTrack().here = null; commit('Following the scri
 // Scenes
 const scenesDo = (i, note) => { cur = clamp(i, 0, S.scenes.length - 1); pos = 0; at1 = 0; pickWho(); commit(note); loadSounds(); syncAudio(); };
 $('scenePick').onchange = e => openScene(+e.target.value); $('sceneBack').onclick = () => openScene(cur - 1); $('sceneOn').onclick = () => openScene(cur + 1);
-$('sceneAdd').onclick = () => { if (playing) halt(0); const s = M.newScene(`Scene ${S.scenes.length + 1}`); S.scenes.splice(cur + 1, 0, s); M.link(S); scenesDo(cur + 1, 'New scene. Choose its room, then bring people in.'); showTab('room'); };
+$('sceneAdd').onclick = () => { if (playing) halt(0); const s = M.newScene(`Scene ${S.scenes.length + 1}`); S.scenes.splice(cur + 1, 0, s); M.link(S); scenesDo(cur + 1, 'New scene. Choose its room, then bring people in.'); showTab('room'); openSide(true); };
 $('sName').onchange = e => { S.scenes[cur].name = e.target.value.trim() || `Scene ${cur + 1}`; commit(); };
 $('sceneSplit').onclick = () => { if (playing) halt(); if (M.splitScene(S, cur, { t: pos })) scenesDo(cur + 1, 'Scene split. This is the second half.'); else say('Move the playhead to where the next scene should begin, then split.'); };
 $('sceneJoin').onclick = async () => { if (playing) halt(0); await loadSounds(cur + 1); if (M.joinScene(S, cur)) scenesDo(cur, 'Scenes joined, in this scene’s room.'); };
@@ -630,7 +677,7 @@ function refresh(full = false) {
   $('preset').value = P.preset; $('detail').value = P.detail;
   const rt = acoustics(P.room).rt[1]; $('echo').textContent = P.room.open ? 'No walls, so only the ground reflects sound.' : `Sound in this room takes ${rt.toFixed(rt < 1 ? 2 : 1)} seconds to die away.`;
   $('undo').disabled = !history.length; $('redo').disabled = !future.length;
-  $('split').disabled = $('dup').disabled = false; $('dup').disabled = !c; $('del').disabled = !c && !sel.key; $('clearM').disabled = !whoOf(sel.who)?.keys.length;
+  $('dup').hidden = !c; $('del').hidden = !c && !sel.key; $('clearM').hidden = !whoOf(sel.who)?.keys.length;
   if (full) { rows(); syncAudio(false); goals(); findCues(); drawMoves(); $('mvPlaces').innerHTML = P.places?.length ? `<span class="quiet">On the map:</span>${P.places.map(p => `<button data-place="${esc(p.name)}" aria-label="Remove ${esc(p.name)} from the map">${esc(p.name)} ×</button>`).join('')}` : ''; }
   draw(); frameUi();
 }
@@ -642,14 +689,14 @@ function frameUi() {
   const cue = cues.find(([, c]) => now() >= c.start - 0.2 && now() < M.clipEnd(c));
   $('cue').textContent = cue ? `${track(cue[0].track)?.name}: ${cue[0].text}${cue[0].note ? ` [${cue[0].note}]` : ''}` : '';
   const off = P.tracks.filter(k => !present(k.id, now())), key = off.map(k => k.id).join();
-  if (key !== shownOff) { shownOff = key; $('off').hidden = !off.length; $('off').innerHTML = `<span>Offstage</span>${off.map(k => `<button data-off="${k.id}" style="--c:${COLORS[k.color]}">${esc(k.name)}</button>`).join('')}`; }
+  if (key !== shownOff) { shownOff = key; $('off').hidden = !off.length; measure(); $('off').innerHTML = `<span>Offstage</span>${off.map(k => `<button data-off="${k.id}" style="--c:${COLORS[k.color]}">${esc(k.name)}</button>`).join('')}`; }
   const t = now(), h = headW(), x = h + t * pps, tl = $('tl');
   $('ph').style.transform = `translateX(${x}px)`; const e = M.projectEnd(P), f = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`; $('time').textContent = `${f(t)} / ${f(e)}`;
   if (playing && Math.abs(t - shown) > 0.03 && (x > tl.scrollLeft + tl.clientWidth - 30 || x < tl.scrollLeft + h)) tl.scrollLeft = x - h - 40;
   shown = t;
 }
 let was = false;
-function loop() { const on = playing || recording; if (on || was) { draw(); frameUi(); if ((playing || recording) && now() > span() - 5 && !td) { pos = Math.max(pos, now()); rows(); } } was = on; if (clockFrom) tick(); requestAnimationFrame(loop); }
+function loop() { const on = playing || recording; if (glide() && !(on || was)) draw(); if (on || was) { draw(); frameUi(); if ((playing || recording) && now() > span() - 5 && !td) { pos = Math.max(pos, now()); rows(); } } was = on; if (clockFrom) tick(); requestAnimationFrame(loop); }
 
 $('play').onclick = toggle; $('start').onclick = () => { seek(0); $('tl').scrollLeft = 0; };
 $('recM').onclick = () => { if (recMove) { setRecMove(false); halt(); } else setRecMove(true); };
@@ -1026,12 +1073,12 @@ async function demo() {
   sel = { who: b.id, clip: null, key: null };
 }
 
-const resize = new ResizeObserver(() => { draw(); frameUi(); }); resize.observe($('view'));
+const resize = new ResizeObserver(() => { measure(); pad = goal; draw(); frameUi(); }); resize.observe($('view')); const panels = new ResizeObserver(measure); for (const id of ['side', 'dock']) panels.observe($(id)); panels.observe(document.querySelector('header'));
 (async () => {
   const back = await recall(); let note = 'Your last scene is back.';
-  if (!back) { try { await demo(); note = 'This is a sample scene with computer-made voices. Put on headphones and press Play, or choose New to start your own.'; } catch { S = M.newStory(); cur = 0; sel.who = P.tracks[0].id; note = 'Record or upload a voice to begin.'; } }
+  if (!back) { try { await demo(); note = 'This is a sample scene with computer-made voices. Put on headphones and press Play, or start your own from the menu.'; } catch { S = M.newStory(); cur = 0; sel.who = P.tracks[0].id; note = 'Record or upload a voice to begin.'; } }
   if (!whoOf(sel.who)) sel.who = P.tracks[0]?.id || 'ear';
-  let saved = 'plan'; try { saved = localStorage.getItem('hearabouts.view') || 'plan'; } catch { /* plan */ } if (saved === 'orbit' || saved === 'seat') setLook(saved);
+  openSide(!narrow.matches && kept2('side') !== '0' && innerWidth > 1000, false); if (kept2('dock') !== null) setDock(+kept2('dock'), false); measure(); pad = goal; setLook(['plan', 'orbit', 'seat'].includes(kept2('view')) ? kept2('view') : 'orbit', true);
   showTab(sel.who === 'ear' ? 'ear' : 'voice'); last = ''; commit(note); loadSounds();
 })();
 requestAnimationFrame(loop);

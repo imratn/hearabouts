@@ -1,6 +1,8 @@
 // A small WebGL2 view of a scene: a room, people, and the sound's paths. No libraries.
 // Metres throughout, as in the engine: x right, y up the plan, z height.
 
+import { wallsOf } from './rooms.js';
+
 // ---------- Vectors and matrices (column-major, z up) ----------
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = a => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
@@ -12,18 +14,23 @@ const place = (p, s, turn = 0) => { const c = Math.cos(turn), n = Math.sin(turn)
 const between = (a, b, r) => { const d = sub(b, a), l = Math.hypot(...d) || 1e-6, z = [d[0] / l, d[1] / l, d[2] / l], x = unit(cross(Math.abs(z[2]) > 0.95 ? [1, 0, 0] : [0, 0, 1], z)), y = cross(z, x); return [x[0] * r, x[1] * r, x[2] * r, 0, y[0] * r, y[1] * r, y[2] * r, 0, d[0], d[1], d[2], 0, a[0], a[1], a[2], 1]; };
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
 
-/** Where the eye is and what it sees. `cam` is { yaw, pitch, zoom } round the room, or a seat. */
-export function eyeFor(room, cam, seat, aspect) {
+/**
+ * Where the eye is and what it sees. `cam` is { yaw, pitch, zoom, look, at } round the room, or a seat.
+ * `pad` is how much of each side is covered by panels, as a share of the window: the room is centred in what is left.
+ */
+export function eyeFor(room, cam, seat, aspect, pad = { l: 0, r: 0, t: 0, b: 0 }) {
   if (seat) {
     const f = (seat.f * Math.PI) / 180, p = (cam.look * Math.PI) / 180, dir = [Math.sin(f) * Math.cos(p), Math.cos(f) * Math.cos(p), Math.sin(p)], eye = [seat.x, seat.y, seat.z], fov = Math.min(1.4, Math.max(0.9, 2 * Math.atan(Math.tan(0.8) / aspect)));
-    return { eye, fov, vp: mul(perspective(fov, aspect, 0.05, 400), lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]])) };
+    const vp = mul(perspective(fov, aspect, 0.05, 400), lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]])); for (let c = 0; c < 4; c++) { vp[c * 4] += (pad.l - pad.r) * vp[c * 4 + 3]; vp[c * 4 + 1] += (pad.b - pad.t) * vp[c * 4 + 3]; }
+    return { eye, fov, vp };
   }
-  const fov = 0.6, tall = room.open ? 2 : room.h, mid = [room.w / 2, room.d / 2, tall * 0.35], dir = [-Math.sin(cam.yaw) * Math.cos(cam.pitch), -Math.cos(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch)];
+  const fov = 0.6, tall = room.open ? 2 : room.h, [ox, oy] = cam.at || [0, 0], mid = [room.w / 2, room.d / 2, tall * 0.35], dir = [-Math.sin(cam.yaw) * Math.cos(cam.pitch), -Math.cos(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch)];
   // Step back until the room fits, then centre what is seen of it (a shift of the lens, so nothing leans).
-  const corners = Array.from({ length: 8 }, (_, i) => [i & 1 ? room.w : 0, i & 2 ? room.d : 0, i & 4 ? tall : 0]), look = far => { const eye = mid.map((m, i) => m + dir[i] * far); eye[2] = Math.max(0.3, eye[2]); return [eye, mul(perspective(fov, aspect, 0.1, 1000), lookAt(eye, mid))]; };
+  const free = [Math.max(0.2, 1 - pad.l - pad.r), Math.max(0.2, 1 - pad.t - pad.b)], corners = wallsOf(room).flatMap(({ a }) => [[...a, 0], [...a, tall]]);
+  const look = (far, x = 0, y = 0) => { const to = [mid[0] + x, mid[1] + y, mid[2]], eye = to.map((m, i) => m + dir[i] * far); eye[2] = Math.max(0.3, eye[2]); return [eye, mul(perspective(fov, aspect, 0.1, 1000), lookAt(eye, to))]; };
   const spread = vp => { const q = corners.map(c => toClip(vp, c)); return q.some(c => c[3] < 0.1) ? null : [0, 1].map(k => { const n = q.map(c => c[k] / c[3]), lo = Math.min(...n), hi = Math.max(...n); return [(lo + hi) / 2, (hi - lo) / 2]; }); };
-  let far = 1.5, s = null; for (let k = 0; k < 160; k++, far *= 1.04) { s = spread(look(far)[1]); if (s && s[0][1] < 0.94 && s[1][1] < 0.9) break; }
-  far /= cam.zoom; const [eye, vp] = look(far); if (s) for (let c = 0; c < 4; c++) for (const k of [0, 1]) vp[c * 4 + k] -= s[k][0] * vp[c * 4 + 3];
+  let far = 1.5, s = null; for (let k = 0; k < 160; k++, far *= 1.04) { s = spread(look(far)[1]); if (s && s[0][1] < 0.95 * free[0] && s[1][1] < 0.92 * free[1]) break; }
+  far /= cam.zoom; const [eye, vp] = look(far, ox, oy); if (s) { s[0][0] -= pad.l - pad.r; s[1][0] -= pad.b - pad.t; for (let c = 0; c < 4; c++) for (const k of [0, 1]) vp[c * 4 + k] -= s[k][0] * vp[c * 4 + 3]; }
   return { eye, fov, far, vp };
 }
 const toClip = (m, p) => [0, 1, 2, 3].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
@@ -61,13 +68,19 @@ in vec3 p; in vec3 n; uniform mat4 vp, m; uniform vec3 inv; out vec3 w, nn;
 void main(){ vec4 q = m * vec4(p, 1.); w = q.xyz; nn = mat3(m) * (n * inv); gl_Position = vp * q; }`;
 const FRAG = `#version 300 es
 precision highp float; in vec3 w, nn; out vec4 o;
-uniform vec3 color, eye, sky, size; uniform float alpha, glow, open; uniform int look, blobs; uniform vec3 blob[24];
+uniform vec3 color, eye, sky, size; uniform float alpha, glow, open; uniform int look, blobs, segs; uniform vec3 blob[24]; uniform vec4 seg[24];
 float hash(vec2 v){ return fract(sin(dot(v, vec2(12.99, 78.23))) * 43758.55); }
 float noise(vec2 v){ vec2 i = floor(v), f = fract(v); f = f*f*(3.-2.*f); return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
 float seam(float v, float wide){ float a = abs(fract(v - .5) - .5), f = fwidth(v); return mix(1. - smoothstep(wide, wide + f, a), wide * 2., clamp(f * 2., 0., 1.)); }
+bool inside(vec2 p){ bool r = false; for (int i = 0; i < segs; i++) { vec2 a = seg[i].xy, b = seg[i].zw; if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) r = !r; } return r; }
+float toSeg(vec2 p, vec4 s){ vec2 d = s.zw - s.xy; return length(p - s.xy - d * clamp(dot(p - s.xy, d) / dot(d, d), 0., 1.)); }
 void main(){
-  vec3 k = normalize(nn), c = color; float d = length(eye - w), soft = exp(-d * .03);
-  vec2 u = abs(k.z) > .5 ? w.xy : abs(k.x) > .5 ? w.yz : w.xz;
+  if (look == 9) { // the dark house around the lit room
+    float m = 1e3; for (int i = 0; i < segs; i++) m = min(m, toSeg(w.xy, seg[i])); if (inside(w.xy)) m = 0.;
+    float r = max(size.x, size.y); vec3 g = mix(sky, sky * 2.1 + vec3(.05, .025, .045), exp(-m / (r * .32))) * (1. - .6 * exp(-m * 2.2)); o = vec4(g + (hash(gl_FragCoord.xy) - .5) / 160., 1.); return;
+  }
+  vec3 k = normalize(nn), c = color; if (look >= 0 && abs(k.z) > .9 && open < .5 && blobs >= 0 && size.z > 0. && (w.z < .001 || w.z > size.z - .001) && !inside(w.xy)) discard; float d = length(eye - w), soft = exp(-d * .03);
+  vec2 u = abs(k.z) > .5 ? w.xy : vec2(dot(w.xy, normalize(vec2(-k.y, k.x))), w.z);
   if (look == 1) { float row = floor(u.y / .16); float shift = hash(vec2(row, 3.)) * 2.; c *= .93 + .12 * hash(vec2(row, floor((u.x + shift) / 1.6))) * soft; c *= 1. - .22 * soft * max(seam(u.y / .16, .02), seam((u.x + shift) / 1.6, .003)); }
   else if (look == 2) c = mix(c, vec3(1.), .35 * max(seam(u.x / .4, .012), seam(u.y / .4, .012)));
   else if (look == 3) { float r = floor(u.y / .1); float s = max(seam(u.y / .1, .05), seam(u.x / .3 + mod(r, 2.) * .5, .02)); c = mix(c * (.9 + .18 * hash(vec2(floor(u.x / .3 + mod(r, 2.) * .5), r)) * soft), vec3(.86, .82, .76), .6 * s); }
@@ -77,7 +90,8 @@ void main(){
   else if (look == 7) c *= .82 + .22 * abs(fract(u.x / .15) - .5) * 2.;
   else if (look == 8) c *= (.93 + .1 * noise(u * 2.5)) * (1. - .16 * max(seam(u.x / 1.8, .004), seam(u.y / 1.8, .004)));
   if (look >= 0) { // the room itself: corners gather shade, people cast some
-    if (open < .5) { vec3 e = min(w, size - w); float a = 1.; if (abs(k.x) < .5) a *= .82 + .18 * smoothstep(0., .9, e.x); if (abs(k.y) < .5) a *= .82 + .18 * smoothstep(0., .9, e.y); if (abs(k.z) < .5) a *= .84 + .16 * smoothstep(0., .8, w.z); c *= a; }
+    if (open < .5) { float e = 9.; for (int i = 0; i < segs; i++) { vec2 t = normalize(seg[i].zw - seg[i].xy); if (abs(k.z) > .5 || abs(dot(vec2(-t.y, t.x), k.xy)) < .95) e = min(e, toSeg(w.xy, seg[i])); } float a = .8 + .2 * smoothstep(0., .9, e); if (abs(k.z) < .5) a *= .82 + .18 * smoothstep(0., .8, w.z);
+      vec2 mid = size.xy * .5; c *= a * (.86 + .24 * exp(-dot(w.xy - mid, w.xy - mid) / dot(mid, mid))) * (abs(k.z) < .5 ? 1. - .14 * w.z / size.z : 1.); }
     if (k.z > .5) for (int i = 0; i < blobs; i++) c *= 1. - .42 * (1. - smoothstep(blob[i].z * .35, blob[i].z, length(w.xy - blob[i].xy)));
   }
   float light = .62 + .3 * max(0., dot(k, normalize(vec3(.35, -.5, .8)))) + .14 * k.z; c *= mix(light, 1., glow);
@@ -87,12 +101,12 @@ void main(){
 
 /** Draws scenes onto a canvas. Throws if the browser has no WebGL2. */
 export function createView(canvas) {
-  let gl, prog, at = {}, meshes = {}, view = null, lost = false; const cam = { yaw: -0.5, pitch: 0.62, zoom: 1, look: -4 };
+  let gl, prog, at = {}, meshes = {}, view = null, lost = false; const cam = { yaw: -0.5, pitch: 0.62, zoom: 1, look: -4, at: [0, 0] }; let pad = { l: 0, r: 0, t: 0, b: 0 };
   function setUp() {
     gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power' }); if (!gl) throw new Error('no webgl2');
     const part = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s)); return s; };
     prog = gl.createProgram(); gl.attachShader(prog, part(gl.VERTEX_SHADER, VERT)); gl.attachShader(prog, part(gl.FRAGMENT_SHADER, FRAG)); gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'n'); gl.linkProgram(prog); gl.useProgram(prog);
-    for (const u of ['vp', 'm', 'inv', 'color', 'eye', 'sky', 'size', 'alpha', 'glow', 'open', 'look', 'blobs', 'blob']) at[u] = gl.getUniformLocation(prog, u);
+    for (const u of ['vp', 'm', 'inv', 'color', 'eye', 'sky', 'size', 'alpha', 'glow', 'open', 'look', 'blobs', 'blob', 'segs', 'seg']) at[u] = gl.getUniformLocation(prog, u);
     for (const [name, [v, i]] of Object.entries(SHAPES)) { const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(i), gl.STATIC_DRAW); meshes[name] = { vao, n: i.length }; }
     gl.enable(gl.DEPTH_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.cullFace(gl.BACK);
   }
@@ -113,19 +127,25 @@ export function createView(canvas) {
   function draw(state) {
     if (lost) return; const dpr = Math.min(2, globalThis.devicePixelRatio || 1), W = canvas.clientWidth || 300, H = canvas.clientHeight || 200;
     if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
-    const { room, seat, ear } = state, e = eyeFor(room, cam, seat ? ear : null, W / H), { w, d, h } = room; view = { ...e, W, H, state };
+    const { room, seat, ear } = state, e = eyeFor(room, cam, seat ? ear : null, W / H, pad), { w, d, h } = room; view = { ...e, W, H, state };
     gl.viewport(0, 0, canvas.width, canvas.height); gl.depthMask(true); gl.clearColor(...state.sky, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.useProgram(prog);
     gl.uniformMatrix4fv(at.vp, false, e.vp); gl.uniform3fv(at.eye, e.eye); gl.uniform3fv(at.sky, state.sky); gl.uniform3f(at.size, w, d, h); gl.uniform1f(at.open, room.open ? 1 : 0);
     const bodies = [...state.people.filter(p => p.alpha > 0.6), ...(seat ? [] : [ear])].slice(0, 24); gl.uniform1i(at.blobs, bodies.length); if (bodies.length) gl.uniform3fv(at.blob, bodies.flatMap(p => [p.x, p.y, 0.5 + Math.max(0, p.z - 1.9) * 0.12]));
-    // The room. Its walls face inwards, so whichever stands between us and the scene is not drawn.
+    const walls = wallsOf(room).slice(0, 24); gl.uniform1i(at.segs, walls.length); gl.uniform4fv(at.seg, walls.flatMap(({ a, b }) => [...a, ...b]));
+    // The room, like a model on a table: a wall that stands between us and the scene is cut down to a kerb.
     if (room.open) put('quad', place([w / 2 - 150, d / 2 - 150, 0], [300, 300, 1]), state.floor, { look: LOOK[room.floor] });
     else {
-      const wall = { look: LOOK[room.walls], cull: true }, up = (o, a, b) => [a[0], a[1], a[2], 0, b[0], b[1], b[2], 0, ...cross(unit(a), unit(b)), 0, ...o, 1];
+      if (!seat) put('quad', place([w / 2 - 300, d / 2 - 300, -0.2], [600, 600, 1]), state.sky, { look: 9 });
       put('quad', place([0, 0, 0], [w, d, 1]), state.floor, { look: LOOK[room.floor], cull: true });
-      put('quad', up([0, d, 0], [w, 0, 0], [0, 0, h]), state.wall, wall); put('quad', up([w, 0, 0], [-w, 0, 0], [0, 0, h]), state.wall, wall);
-      put('quad', up([0, 0, 0], [0, d, 0], [0, 0, h]), state.wall, wall); put('quad', up([w, d, 0], [0, -d, 0], [0, 0, h]), state.wall, wall);
-      if (seat) put('quad', up([0, d, h], [w, 0, 0], [0, -d, 0]), state.ceiling, { look: LOOK[room.ceiling], cull: true });
-      const r = seat ? 0.006 : (e.far || 8) * 0.0011, c = [[0, 0], [w, 0], [w, d], [0, d]]; c.forEach(([x, y], i) => { const [u, v] = c[(i + 1) % 4]; for (const z of [0, h]) put('tube', between([x, y, z], [u, v, z], r), state.ink, { glow: 1 }); put('tube', between([x, y, 0], [x, y, h], r), state.ink, { glow: 1 }); });
+      if (seat) put('quad', [w, 0, 0, 0, 0, -d, 0, 0, 0, 0, -1, 0, 0, d, h, 1], state.ceiling, { look: LOOK[room.ceiling], cull: true });
+      const thick = seat ? 0.05 : Math.max(0.08, Math.min(0.3, Math.max(w, d) * 0.014)), shade = rgb(state.wall).map(k => k * 0.62), cap = rgb(state.wall).map(k => k * 0.55 + 0.5);
+      for (const { a, b, n, len } of walls) {
+        const facing = (e.eye[0] - a[0]) * n[0] + (e.eye[1] - a[1]) * n[1] > 0, t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len], over = seat ? 0 : thick;
+        const slab = (z, tall, deep = thick) => [t[0] * (len + 2 * over), t[1] * (len + 2 * over), 0, 0, -n[0] * deep, -n[1] * deep, 0, 0, 0, 0, tall, 0, a[0] - t[0] * over - n[0] * 0.008, a[1] - t[1] * over - n[1] * 0.008, z, 1];
+        const face = [t[0] * len, t[1] * len, 0, 0, 0, 0, h, 0, n[0], n[1], 0, 0, a[0], a[1], 0, 1];
+        if (facing) { put('quad', face, state.wall, { look: LOOK[room.walls] }); if (!seat) { put('cube', slab(-0.2, h + 0.2 - 0.012), shade); put('cube', slab(h - 0.012, 0.03), cap, { glow: 0.5 }); } }
+        else if (!seat) { put('cube', slab(-0.2, 0.2 + thick * 0.35), shade); put('cube', slab(thick * 0.35, 0.012), cap, { glow: 0.4 }); }
+      }
     }
     for (const q of state.places) { put('cube', place([q.x - 0.13, q.y - 0.13, 0], [0.26, 0.26, 0.34]), '#ffffff'); }
     const thin = p => (seat ? 0.004 : Math.hypot(...sub(e.eye, p)) * 0.0013);
@@ -146,15 +166,18 @@ export function createView(canvas) {
     for (const p of [...state.people, ...(seat ? [] : [ear])]) {
       const feet = p.z > 1.95 ? p.z - 1.55 : 0;
       if (p.talking) put('drum', place([p.x, p.y, feet + 0.012], [0.62, 0.62, 0.004]), p.color, { alpha: 0.35, glow: 1 });
-      if (p.selected && !seat) { put('drum', place([p.x, p.y, feet + 0.02], [0.36, 0.36, 0.004]), state.ink, { alpha: 0.55, glow: 1 }); }
+      if (p.selected && !seat) { put('drum', place([p.x, p.y, feet + 0.02], [0.38, 0.38, 0.004]), '#ffffff', { alpha: 0.6, glow: 1 }); }
     }
   }
   return {
     cam, draw,
     spin(dx, dy) { cam.yaw += dx * 0.008; cam.pitch = Math.min(1.5, Math.max(0.06, cam.pitch + dy * 0.006)); },
+    /** Slides the view across the floor, in metres. */
+    pan(x, y) { cam.at = [cam.at[0] + x, cam.at[1] + y]; },
+    set pad(p) { pad = p; },
     tilt(dy) { cam.look = Math.min(60, Math.max(-60, cam.look + dy * 0.15)); },
-    zoom(k) { cam.zoom = Math.min(6, Math.max(0.5, cam.zoom * k)); },
-    home() { Object.assign(cam, { yaw: -0.5, pitch: 0.62, zoom: 1, look: -4 }); },
+    zoom(k) { cam.zoom = Math.min(12, Math.max(0.5, cam.zoom * k)); },
+    home() { Object.assign(cam, { yaw: -0.5, pitch: 0.62, zoom: 1, look: -4, at: [0, 0] }); },
     /** The point under a pixel at height z, or null. */
     level(x, y, z = 0) { return view && onLevel(view.eye, rayFrom(view.vp, view.eye, x, y, view.W, view.H), z); },
     screen(p) { return view && toScreen(view.vp, p, view.W, view.H); },
