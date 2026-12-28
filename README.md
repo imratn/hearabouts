@@ -41,6 +41,28 @@ A story has one cast and any number of scenes. Each scene has its own room, list
 - Scenes can be split, joined, renamed and deleted, and can copy another scene's room.
 - Export one scene, the whole story, or one file per scene.
 
+## Recordings you already have
+
+Paste the script, choose **Add recordings**, and give it a folder, files or a zip. Each recording is matched to its line using whatever clues exist:
+
+| Clue | Example |
+| --- | --- |
+| Words in the name | `021__Hide_the_tree_carefully.mp3` |
+| The character in the name | `turn_004_helmer.mp3` |
+| A folder for each character | `Nora/001.mp3`, `Helmer/001.mp3` |
+| A CSV or JSON manifest | a column with the file name, and others for the speaker, words or role |
+| The order, and how long each one lasts | `001.mp3`, `002.mp3` |
+
+You see every match before anything is added, can play each one, and can change it. Correcting one fits the others around it. Several recordings of one line are joined. Spoken names, titles and directions are left out when they are not needed.
+
+With no script, the names or folders say who speaks, which suits podcasts and interviews too. To use one recording for one line, open the line and choose **Use a file**.
+
+## Stage directions as movement
+
+Directions in brackets appear in the **Moves** tab with the moment they happen. For "moves closer to Ben" the person is offered a walk to Ben. For "goes to the stove" you show where the stove is once, and it is remembered for that scene. Anything unclear asks you to click a spot. Directions that bring people in or send them out are already handled.
+
+When pasting a script you can choose to have a narrator read the directions aloud instead. The Moves tab still lists them.
+
 ## Script layouts
 
 Text without a name goes to a narrator, unless you turn that off. Check that you have the right to record a text before you publish it.
@@ -59,6 +81,8 @@ node --test tests/*.test.mjs
 | `project.js` | The story: cast, scenes, clips, movement, script reader, recording checks, file format |
 | `app.js` | The studio interface |
 | `capture.js` | Microphone capture, on the audio thread |
+| `match.js` | Works out which recording belongs to which line |
+| `files.js` | Reads folders, drops and zips |
 | `zip.js` | Wraps exports for hosts that refuse `.wav` downloads |
 | `listen.js` | The listening test page |
 | `demo/`, `voice.mp3` | Computer-generated voices made with Kokoro (Apache 2.0) |
@@ -95,6 +119,7 @@ A project is one JSON file. Positions are metres, times are seconds, and each so
 
 - The browser's ear filter is generic, so front and back can be confused.
 - When more than 3 people speak at once (1 on touch devices), live playback uses fewer wall bounces for the extra voices. Exports always use all of them.
+- Matching does not listen to the words in a recording. Files with unhelpful names in a mixed-up order need sorting by hand.
 - Reading directions is guesswork. Check who comes and goes before you rely on it.
 - Only the open scene and its neighbours are held in memory. Saving a project still gathers every recording into one file, which gets heavy beyond an hour or so.
 - A person cannot walk from one room to another within a scene.

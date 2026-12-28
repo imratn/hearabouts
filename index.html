@@ -61,7 +61,7 @@ header .gap{flex:1}
 </section>
 <style>
 #side{background:var(--field);padding:12px 16px 20px;overflow-y:auto}
-#tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:14px}#tabs button{padding:0 4px;border-color:transparent;background:transparent}#tabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
+#tabs{display:grid;grid-template-columns:repeat(5,auto);gap:4px;margin-bottom:14px}#tabs button{padding:0 4px;border-color:transparent;background:transparent}#tabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
 #side section{display:grid;gap:12px}
 #side label.f{display:grid;gap:2px;font-size:14px}#side label.f span{display:flex;justify-content:space-between;gap:8px}#side label.c{display:flex;gap:8px;align-items:center;font-size:15px}
 #side select,#side input[type=text]{width:100%;font-size:16px}
@@ -69,11 +69,12 @@ header .gap{flex:1}
 .lvl{height:12px;border-radius:6px;background:var(--bg);overflow:hidden}.lvl b{display:block;height:100%;width:0;background:var(--ear)}.lvl.hot b{background:var(--hot)}
 #warn{margin:0;padding:10px 12px 10px 28px;background:light-dark(#ffe3d9,#4a2318);border-radius:8px;font-size:15px}
 #colors{display:flex;gap:6px;flex-wrap:wrap}#colors button{width:32px;min-height:32px;padding:0;border-radius:50%;border:3px solid var(--field)}#colors button[aria-pressed=true]{outline:3px solid var(--ink)}
+#moves{list-style:none;margin:0;padding:0;display:grid;gap:4px}#moves>li>button{width:100%;text-align:left;border:0;background:none;padding:6px 4px;display:grid;grid-template-columns:44px minmax(0,1fr);gap:6px;min-height:40px;align-items:start}#moves i{font-style:normal;font-variant-numeric:tabular-nums;color:var(--soft)}#moves .todo span{font-weight:700}#moves .done span,#moves .note span{color:var(--soft)}#moves .done i::after{content:' ✓'}#moves .open{background:var(--bg);border-radius:8px}#moves .open>div{padding:4px 8px 12px;display:grid;gap:10px}#mvPlaces button{min-height:32px;font-size:14px;padding:0 10px}
 #goals{list-style:none;padding:0;margin:0;display:grid;gap:4px}#goals li::before{content:'○ '}#goals li.done::before{content:'● ';color:var(--hot)}
 hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 </style>
 <aside id="side" aria-label="Settings">
-  <div id="tabs" role="tablist"><button role="tab" data-tab="voice">Voice</button><button role="tab" data-tab="clip">Clip</button><button role="tab" data-tab="ear">You</button><button role="tab" data-tab="room">Scene</button></div>
+  <div id="tabs" role="tablist"><button role="tab" data-tab="voice">Voice</button><button role="tab" data-tab="clip">Clip</button><button role="tab" data-tab="moves">Moves</button><button role="tab" data-tab="ear">You</button><button role="tab" data-tab="room">Scene</button></div>
 
   <section data-panel="voice">
     <button id="rec" class="main">Record this voice</button>
@@ -102,6 +103,14 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
       <label class="f"><span>Fade out <output id="cOutO"></output></span><input id="cOut" type="range" min="0" max="5" step="0.05"></label>
       <label class="f">Move to voice<select id="cTrack"></select></label>
     </div>
+  </section>
+
+  <section data-panel="moves">
+    <p id="mvSum"></p>
+    <div class="row"><button id="mvEasy" class="main"></button><button id="mvNext">Next movement</button></div>
+    <ol id="moves"></ol>
+    <label class="c" id="mvAllBox"><input type="checkbox" id="mvAll">Show acting notes too</label>
+    <div id="mvPlaces" class="row"></div>
   </section>
 
   <section data-panel="ear">
@@ -148,6 +157,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 .cl.sel{outline:3px solid var(--ink);outline-offset:0}.cl canvas{position:absolute;inset:0;width:100%;height:100%}
 .cl u{position:absolute;top:0;bottom:0;width:10px;background:#0004;cursor:ew-resize;text-decoration:none;touch-action:none}.cl u:first-of-type{left:0}.cl u:last-of-type{right:0}
 @media (pointer:coarse){.cl u{width:18px}.hd button{min-height:30px}}
+.qm{position:absolute;bottom:0;width:16px;height:16px;min-height:0;margin-left:-8px;padding:0;border:0;background:none;z-index:1}.qm::after{content:'';position:absolute;left:3px;bottom:0;border:5px solid transparent;border-top:9px solid var(--hot);border-bottom:0}.qm.done::after{border-top-color:var(--line)}
 .st{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--c) 16%,transparent)}.st s{position:absolute;top:0;bottom:0;width:9px;cursor:ew-resize;touch-action:none;background:var(--c);opacity:.35}.st s:hover{opacity:1}.st s:first-child{left:0}.st s:last-child{right:0}
 .ky{position:absolute;bottom:3px;width:20px;height:18px;margin-left:-10px;min-height:0;padding:0;border:0;background:none;cursor:ew-resize;touch-action:none}.ky::after{content:'';position:absolute;left:5px;top:4px;width:10px;height:10px;transform:rotate(45deg);background:var(--bg);border:2px solid var(--c)}.ky.sel::after{background:var(--c)}
 .you .ky{bottom:8px}
@@ -184,25 +194,39 @@ dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#1a0
 #scLine{font-size:clamp(26px,3.6vw,42px);line-height:1.25;font-weight:500;text-wrap:pretty}#scLine.long{font-size:clamp(20px,2.4vw,28px);line-height:1.4}
 #scPrev,#scAfter{color:var(--soft);font-size:15px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #scBar{padding:12px 24px 16px;border-top:1px solid var(--line);display:grid;gap:10px}#scLevel{background:var(--field)}#scRec{min-width:130px;min-height:48px}
-@media(max-width:760px){#scRead{grid-template-columns:minmax(0,1fr)}#scList{display:none}#scWords{padding:16px}#scBar{padding:12px 16px}}
+#scMsg{padding:8px 24px 12px;min-height:2.6em}#scRead .row .file{min-height:48px}
+#scMatch{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding:16px 24px 0}#maDrop{border:2px dashed var(--line);border-radius:12px;padding:24px;display:grid;gap:14px}#maDrop.small{padding:10px 14px}#maDrop.small p{display:none}
+#maTools{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center}#maTools select{max-width:min(420px,100%)}#maSum{font-weight:700;flex:1 1 260px}
+#maList{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;min-height:120px}#maList li{display:grid;grid-template-columns:64px minmax(0,1fr) minmax(0,260px);gap:10px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--line)}#maList .hd2{display:block;font-weight:700;padding-top:12px}#maList li>button{padding:0;font-size:14px;min-height:36px}#maList li>button.on{background:var(--ink);color:var(--bg)}#maList select{width:100%;min-height:36px;font-size:14px}#maList p{font-size:15px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}#maList b::before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c);margin-right:6px}#maList .doubt select{border-color:var(--hot);border-width:2px}#maList .none select{border-style:dashed}#maList .none p{color:var(--soft)}
+#maUnused{max-height:120px;overflow-y:auto;font-size:14px;color:var(--soft)}#maFoot{padding-top:8px;border-top:1px solid var(--line)}
+@media(max-width:760px){#scMatch{padding:12px 12px 0}#maList li{grid-template-columns:56px minmax(0,1fr)}#maList select{grid-column:1/-1}#scRead{grid-template-columns:minmax(0,1fr)}#scList{display:none}#scWords{padding:16px}#scBar{padding:12px 16px}}
 </style>
 <dialog id="sc" aria-labelledby="scH">
-  <div id="scTop"><h2 id="scH">Script</h2><span id="scCount"></span><select id="scScene" aria-label="Scene"></select><select id="scWho" aria-label="Whose lines to record"></select><button id="scNew">New script</button><button id="scClose">Close</button></div>
+  <div id="scTop"><h2 id="scH">Script</h2><span id="scCount"></span><select id="scScene" aria-label="Scene"></select><select id="scWho" aria-label="Whose lines to record"></select><button id="scAdd">Add recordings</button><button id="scNew">New script</button><button id="scClose">Close</button></div>
   <section id="scPaste">
-    <p>Paste a play, a dialogue or a page of a story. Put a name before each speech, such as <b>Ada: Hello</b>. Anything in brackets becomes a note for the actor.</p>
+    <p>Paste a play, a dialogue or a page of a story. Put a name before each speech, such as <b>Ada: Hello</b>. Anything in brackets is a stage direction. No script? Add recordings alone, and their names or folders say who speaks.</p>
     <textarea id="scText" aria-label="Script text" spellcheck="false"></textarea>
-    <div><label class="c"><input type="checkbox" id="scNarr" checked>Give text without a name to a narrator</label><p id="scFound" role="status"></p></div>
-    <div class="row"><button id="scMake" class="main">Create the voices</button><button id="scSample">Use a sample</button><button id="scBack">Back to my lines</button><span class="quiet">This starts a new story. Undo brings the current one back.</span></div>
+    <div><div class="row" style="gap:8px 20px"><label class="c">Stage directions<select id="scDir"><option value="cue">become movements to act out</option><option value="aloud">are read aloud by a narrator</option></select></label><label class="c"><input type="checkbox" id="scNarr" checked>Give other text without a name to the narrator</label></div><p id="scFound" role="status"></p></div>
+    <div class="row"><button id="scMake" class="main">Create the voices</button><button id="scHave">Add recordings I have</button><button id="scSample">Use a sample</button><button id="scBack">Back to my lines</button><span class="quiet">This starts a new story. Undo brings the current one back.</span></div>
   </section>
   <section id="scRead" hidden>
     <ol id="scList" aria-label="All lines"></ol>
     <div id="scMain">
       <div id="scWords"><p id="scPrev"></p><p id="scName"></p><p id="scNote"></p><p id="scLine"></p><p id="scAfter"></p></div>
       <div id="scBar"><div id="scLevel" class="lvl" aria-hidden="true" hidden><b></b></div>
-        <div class="row"><button id="scRec" class="main">Record</button><button id="scHear">Hear this take</button><button id="scBackL">Previous</button><button id="scNextL">Next</button><button id="scCut">Start a new scene here</button><label class="c quiet"><input type="checkbox" id="scAuto" checked>Move on after a good take</label></div>
-        <p id="scMsg" role="status" class="quiet" style="min-height:1.4em"></p></div>
+        <div class="row"><button id="scRec" class="main">Record</button><label class="file">Use a file<input id="scUse" type="file" accept="audio/*"></label><button id="scHear">Hear this take</button><button id="scBackL">Previous</button><button id="scNextL">Next</button><button id="scCut">Start a new scene here</button><label class="c quiet"><input type="checkbox" id="scAuto" checked>Move on after a good take</label></div>
+      </div>
     </div>
   </section>
+  <section id="scMatch" hidden>
+    <div id="maDrop"><p><b>Drop a folder, files or a zip here.</b> Hearabouts matches each recording to its line by the words or character in its name, a manifest if there is one, the order, and the length.</p>
+      <div class="row"><label class="file">Choose a folder<input id="maFolder" type="file" webkitdirectory multiple></label><label class="file">Choose files or a zip<input id="maFiles" type="file" accept="audio/*,.zip,.csv,.tsv,.json" multiple></label><button id="maBack">Back</button></div></div>
+    <div id="maTools"><select id="maSet" aria-label="Which folder to use"></select><p id="maSum" role="status"></p><label class="c quiet"><input type="checkbox" id="maDoubt">Only show lines to check</label></div>
+    <ol id="maList" aria-label="Lines and their recordings"></ol>
+    <details id="maUnused" hidden></details>
+    <div id="maFoot" class="row"><button id="maGo" class="main"></button><label class="c quiet">Pause between lines<input id="maGap" type="range" min="0" max="2" step="0.05" value="0.45" style="width:120px"><output id="maGapO">0.45 s</output></label><label class="c quiet"><input type="checkbox" id="maAgain">Replace takes I already have</label></div>
+  </section>
+  <p id="scMsg" role="status" class="quiet"></p>
 </dialog>
 <dialog id="ex" aria-labelledby="exH"><h2 id="exH">Export audio</h2><button id="exAll" class="main">Whole story, one file</button><button id="exParts">Whole story, one file per scene</button><button id="exScene">This scene only</button><button id="exNo">Cancel</button></dialog>
 <script type="module" src="app.js"></script>
