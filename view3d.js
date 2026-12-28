@@ -1,7 +1,7 @@
 // A small WebGL2 view of a scene: a room, people, and the sound's paths. No libraries.
 // Metres throughout, as in the engine: x right, y up the plan, z height.
 
-import { wallsOf } from './rooms.js';
+import { patch, seatsOf, steps, wallsOf } from './rooms.js';
 
 // ---------- Vectors and matrices (column-major, z up) ----------
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -61,14 +61,15 @@ const SHAPES = {
   quad: [[0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1], [0, 1, 2, 0, 2, 3]],
   cube: (() => { const v = [], idx = []; [[0, 1, 2], [1, 2, 0], [2, 0, 1]].forEach(([a, b, c]) => { for (const s of [0, 1]) { const o = v.length / 6, nn = [0, 0, 0]; nn[a] = s ? 1 : -1; for (const [p, q] of [[0, 0], [1, 0], [1, 1], [0, 1]]) { const w = [0, 0, 0]; w[a] = s; w[b] = p; w[c] = q; v.push(...w, ...nn); } idx.push(...(s ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2]).map(k => k + o)); } }); return [v, idx]; })(),
 };
+const SPOT = lathe(Array.from({ length: 7 }, (_, i) => { const a = (i / 6) * Math.PI - Math.PI / 2; return [Math.cos(a), Math.sin(a)]; }), 10);
 const LOOK = { plaster: 0, wood: 1, tile: 2, brick: 3, grass: 4, carpet: 5, curtain: 6, acoustic: 7, concrete: 8, glass: 0 };
 
 const VERT = `#version 300 es
-in vec3 p; in vec3 n; uniform mat4 vp, m; uniform vec3 inv; out vec3 w, nn;
-void main(){ vec4 q = m * vec4(p, 1.); w = q.xyz; nn = mat3(m) * (n * inv); gl_Position = vp * q; }`;
+in vec3 p; in vec3 n; in vec3 c; uniform mat4 vp, m; uniform vec3 inv; out vec3 w, nn, tint;
+void main(){ vec4 q = m * vec4(p, 1.); w = q.xyz; nn = mat3(m) * (n * inv); tint = c; gl_Position = vp * q; }`;
 const FRAG = `#version 300 es
-precision highp float; in vec3 w, nn; out vec4 o;
-uniform vec3 color, eye, sky, size; uniform float alpha, glow, open; uniform int look, blobs, segs; uniform vec3 blob[24]; uniform vec4 seg[24];
+precision highp float; in vec3 w, nn, tint; out vec4 o;
+uniform vec3 color, eye, sky, size; uniform float alpha, glow, open, many; uniform int look, blobs, segs, cut; uniform vec3 blob[24]; uniform vec4 seg[24];
 float hash(vec2 v){ return fract(sin(dot(v, vec2(12.99, 78.23))) * 43758.55); }
 float noise(vec2 v){ vec2 i = floor(v), f = fract(v); f = f*f*(3.-2.*f); return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
 float seam(float v, float wide){ float a = abs(fract(v - .5) - .5), f = fwidth(v); return mix(1. - smoothstep(wide, wide + f, a), wide * 2., clamp(f * 2., 0., 1.)); }
@@ -79,7 +80,7 @@ void main(){
     float m = 1e3; for (int i = 0; i < segs; i++) m = min(m, toSeg(w.xy, seg[i])); if (inside(w.xy)) m = 0.;
     float r = max(size.x, size.y); vec3 g = mix(sky, sky * 2.1 + vec3(.05, .025, .045), exp(-m / (r * .32))) * (1. - .6 * exp(-m * 2.2)); o = vec4(g + (hash(gl_FragCoord.xy) - .5) / 160., 1.); return;
   }
-  vec3 k = normalize(nn), c = color; if (look >= 0 && abs(k.z) > .9 && open < .5 && blobs >= 0 && size.z > 0. && (w.z < .001 || w.z > size.z - .001) && !inside(w.xy)) discard; float d = length(eye - w), soft = exp(-d * .03);
+  vec3 k = normalize(nn), c = many > .5 ? tint : color; if (cut == 1 && open < .5 && !inside(w.xy)) discard; float d = length(eye - w), soft = exp(-d * .03);
   vec2 u = abs(k.z) > .5 ? w.xy : vec2(dot(w.xy, normalize(vec2(-k.y, k.x))), w.z);
   if (look == 1) { float row = floor(u.y / .16); float shift = hash(vec2(row, 3.)) * 2.; c *= .93 + .12 * hash(vec2(row, floor((u.x + shift) / 1.6))) * soft; c *= 1. - .22 * soft * max(seam(u.y / .16, .02), seam((u.x + shift) / 1.6, .003)); }
   else if (look == 2) c = mix(c, vec3(1.), .35 * max(seam(u.x / .4, .012), seam(u.y / .4, .012)));
@@ -101,21 +102,35 @@ void main(){
 
 /** Draws scenes onto a canvas. Throws if the browser has no WebGL2. */
 export function createView(canvas) {
-  let gl, prog, at = {}, meshes = {}, view = null, lost = false; const cam = { yaw: -0.5, pitch: 0.62, zoom: 1, look: -4, at: [0, 0] }; let pad = { l: 0, r: 0, t: 0, b: 0 };
+  let gl, prog, chairs = { key: null }, at = {}, meshes = {}, view = null, lost = false; const cam = { yaw: -0.5, pitch: 0.62, zoom: 1, look: -4, at: [0, 0] }; let pad = { l: 0, r: 0, t: 0, b: 0 };
   function setUp() {
     gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power' }); if (!gl) throw new Error('no webgl2');
     const part = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s)); return s; };
-    prog = gl.createProgram(); gl.attachShader(prog, part(gl.VERTEX_SHADER, VERT)); gl.attachShader(prog, part(gl.FRAGMENT_SHADER, FRAG)); gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'n'); gl.linkProgram(prog); gl.useProgram(prog);
-    for (const u of ['vp', 'm', 'inv', 'color', 'eye', 'sky', 'size', 'alpha', 'glow', 'open', 'look', 'blobs', 'blob', 'segs', 'seg']) at[u] = gl.getUniformLocation(prog, u);
+    prog = gl.createProgram(); gl.attachShader(prog, part(gl.VERTEX_SHADER, VERT)); gl.attachShader(prog, part(gl.FRAGMENT_SHADER, FRAG)); gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'n'); gl.bindAttribLocation(prog, 2, 'c'); chairs = { key: null }; gl.linkProgram(prog); gl.useProgram(prog);
+    for (const u of ['vp', 'm', 'inv', 'color', 'eye', 'sky', 'size', 'alpha', 'glow', 'open', 'look', 'blobs', 'blob', 'segs', 'seg', 'cut', 'many']) at[u] = gl.getUniformLocation(prog, u);
     for (const [name, [v, i]] of Object.entries(SHAPES)) { const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(i), gl.STATIC_DRAW); meshes[name] = { vao, n: i.length }; }
     gl.enable(gl.DEPTH_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.cullFace(gl.BACK);
   }
   setUp();
   canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; }); canvas.addEventListener('webglcontextrestored', () => { lost = false; setUp(); if (view) draw(view.state); });
 
-  function put(shape, m, color, { alpha = 1, look = -1, glow = 0, cull = false } = {}) {
+  /** All the seats as one mesh, rebuilt only when they or their colours change. `tints` is a colour per seat. */
+  function seating(room, tints, plain, me, near) {
+    const list = seatsOf(room), full = room.seats?.full || 0, key = [list, tints, full, plain, near, Math.round(me.x * 5), Math.round(me.y * 5)]; if (chairs.key && key.every((k, i) => k === chairs.key[i])) return chairs.n;
+    const v = [], idx = [], [box, boxI] = SHAPES.cube, [ball, ballI] = SPOT, dim = rgb(plain);
+    const part = ([pts, ix], s, turn, off, size, color) => { const o = v.length / 9, c = Math.cos(turn), n = Math.sin(turn); for (let i = 0; i < pts.length; i += 6) { const x = off[0] + pts[i] * size[0], y = off[1] + pts[i + 1] * size[1]; v.push(s.x + c * x - n * y, s.y + n * x + c * y, s.z + off[2] + pts[i + 2] * size[2], c * pts[i + 3] - n * pts[i + 4], n * pts[i + 3] + c * pts[i + 4], pts[i + 5], ...color); } for (const k of ix) idx.push(k + o); };
+    list.forEach((s, i) => {
+      const turn = (-s.f * Math.PI) / 180, color = tints ? rgb(tints[i]) : dim, dark = color.map(k => k * 0.8);
+      part([box, boxI], s, turn, [-0.23, -0.2, 0.36], [0.46, 0.42, 0.09], color); part([box, boxI], s, turn, [-0.23, -0.27, 0.36], [0.46, 0.07, 0.5], dark);
+      if ((i * 0.618034) % 1 < full && Math.hypot(s.x - me.x, s.y - me.y) > near) { const skin = [0.36, 0.3, 0.38].map((k, j) => k + ((i * (7 + j)) % 5) * 0.03); part([ball, ballI], s, turn, [0, -0.06, 0.74], [0.17, 0.12, 0.31], skin); part([ball, ballI], s, turn, [0, -0.02, 1.16], [0.1, 0.1, 0.125], skin.map(k => k * 1.25)); }
+    });
+    if (!chairs.vao) { chairs.vao = gl.createVertexArray(); chairs.vb = gl.createBuffer(); chairs.ib = gl.createBuffer(); }
+    gl.bindVertexArray(chairs.vao); gl.bindBuffer(gl.ARRAY_BUFFER, chairs.vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW); for (const k of [0, 1, 2]) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 3, gl.FLOAT, false, 36, k * 12); }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, chairs.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(idx), gl.STATIC_DRAW); chairs.key = key; return (chairs.n = idx.length);
+  }
+  function put(shape, m, color, { alpha = 1, look = -1, glow = 0, cull = false, cut = false } = {}) {
     const len = i => m[i] * m[i] + m[i + 1] * m[i + 1] + m[i + 2] * m[i + 2] || 1;
-    gl.uniformMatrix4fv(at.m, false, m); gl.uniform3f(at.inv, 1 / len(0), 1 / len(4), 1 / len(8)); gl.uniform3fv(at.color, typeof color === 'string' ? rgb(color) : color); gl.uniform1f(at.alpha, alpha); gl.uniform1f(at.glow, glow); gl.uniform1i(at.look, look);
+    gl.uniformMatrix4fv(at.m, false, m); gl.uniform3f(at.inv, 1 / len(0), 1 / len(4), 1 / len(8)); gl.uniform3fv(at.color, typeof color === 'string' ? rgb(color) : color); gl.uniform1f(at.alpha, alpha); gl.uniform1f(at.glow, glow); gl.uniform1i(at.look, look); gl.uniform1i(at.cut, cut ? 1 : 0);
     if (cull) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE); if (alpha < 1) { gl.enable(gl.BLEND); gl.depthMask(false); } else { gl.disable(gl.BLEND); gl.depthMask(true); }
     gl.bindVertexArray(meshes[shape].vao); gl.drawElements(gl.TRIANGLES, meshes[shape].n, gl.UNSIGNED_SHORT, 0);
   }
@@ -136,8 +151,8 @@ export function createView(canvas) {
     if (room.open) put('quad', place([w / 2 - 150, d / 2 - 150, 0], [300, 300, 1]), state.floor, { look: LOOK[room.floor] });
     else {
       if (!seat) put('quad', place([w / 2 - 300, d / 2 - 300, -0.2], [600, 600, 1]), state.sky, { look: 9 });
-      put('quad', place([0, 0, 0], [w, d, 1]), state.floor, { look: LOOK[room.floor], cull: true });
-      if (seat) put('quad', [w, 0, 0, 0, 0, -d, 0, 0, 0, 0, -1, 0, 0, d, h, 1], state.ceiling, { look: LOOK[room.ceiling], cull: true });
+      put('quad', place([0, 0, 0], [w, d, 1]), state.floor, { look: LOOK[room.floor], cull: true, cut: true });
+      if (seat) put('quad', [w, 0, 0, 0, 0, -d, 0, 0, 0, 0, -1, 0, 0, d, h, 1], state.ceiling, { look: LOOK[room.ceiling], cull: true, cut: true });
       const thick = seat ? 0.05 : Math.max(0.08, Math.min(0.3, Math.max(w, d) * 0.014)), shade = rgb(state.wall).map(k => k * 0.62), cap = rgb(state.wall).map(k => k * 0.55 + 0.5);
       for (const { a, b, n, len } of walls) {
         const facing = (e.eye[0] - a[0]) * n[0] + (e.eye[1] - a[1]) * n[1] > 0, t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len], over = seat ? 0 : thick;
@@ -147,11 +162,16 @@ export function createView(canvas) {
         else if (!seat) { put('cube', slab(-0.2, 0.2 + thick * 0.35), shade); put('cube', slab(thick * 0.35, 0.012), cap, { glow: 0.4 }); }
       }
     }
-    for (const q of state.places) { put('cube', place([q.x - 0.13, q.y - 0.13, 0], [0.26, 0.26, 0.34]), '#ffffff'); }
+    if (!room.open) {
+      for (const s of steps(room)) put('cube', place([s.x, s.y, 0], [s.w, s.d, s.h]), state.floor, { look: LOOK[room.floor], cut: true });
+      if (room.stage) { const s = patch(room, room.stage); put('cube', place([s.x, s.y, 0], [s.w, s.d, room.stage.h - 0.04]), '#3a2036', { look: 0, cut: true }); put('cube', place([s.x - 0.03, s.y - 0.03, room.stage.h - 0.04], [s.w + 0.06, s.d + 0.06, 0.04]), '#c98f5a', { look: LOOK.wood, cut: true }); }
+      if (room.seats) { const n = seating(room, state.tints, '#8c3a4b', ear, seat ? 1.7 : 0.35); if (n) { gl.uniformMatrix4fv(at.m, false, place([0, 0, 0], [1, 1, 1])); gl.uniform3f(at.inv, 1, 1, 1); gl.uniform1f(at.many, 1); gl.uniform1f(at.alpha, 1); gl.uniform1f(at.glow, state.tints ? 0.35 : 0); gl.uniform1i(at.look, -1); gl.uniform1i(at.cut, 0); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(chairs.vao); gl.drawElements(gl.TRIANGLES, n, gl.UNSIGNED_INT, 0); gl.uniform1f(at.many, 0); } }
+    }
+    for (const q of state.places) { put('cube', place([q.x - 0.13, q.y - 0.13, q.g || 0], [0.26, 0.26, 0.34]), '#ffffff'); }
     const thin = p => (seat ? 0.004 : Math.hypot(...sub(e.eye, p)) * 0.0013);
     const solid = p => {
-      const feet = p.z > 1.95 ? p.z - 1.55 : 0, tall = Math.max(0.25, p.z - feet - 0.09), o = { alpha: p.alpha ?? 1 };
-      if (feet) { put('drum', place([p.x, p.y, feet - 0.07], [0.5, 0.5, 0.07]), '#8d8494', o); put('tube', between([p.x, p.y, 0], [p.x, p.y, feet - 0.07], 0.035), '#8d8494', o); }
+      const g = p.g || 0, feet = p.z - g > 1.95 ? p.z - 1.55 : g, tall = Math.max(0.25, p.z - feet - 0.09), o = { alpha: p.alpha ?? 1 };
+      if (feet > g) { put('drum', place([p.x, p.y, feet - 0.07], [0.5, 0.5, 0.07]), '#8d8494', o); put('tube', between([p.x, p.y, g], [p.x, p.y, feet - 0.07], 0.035), '#8d8494', o); }
       put('body', place([p.x, p.y, feet], [1, 1, tall]), p.color, o); put('ball', place([p.x, p.y, p.z + 0.03], [0.125, 0.125, 0.145]), p.skin || p.color, o);
     };
     for (const p of state.people) if (!((p.alpha ?? 1) < 1)) solid(p);
@@ -164,7 +184,7 @@ export function createView(canvas) {
     for (const l of state.lines) for (let i = 1; i < l.points.length; i++) put('tube', between(l.points[i - 1], l.points[i], thin(l.points[i]) * (l.width || 1)), l.color, { alpha: l.alpha ?? 1, glow: 0.8 });
     for (const p of state.people) if ((p.alpha ?? 1) < 1) solid(p);
     for (const p of [...state.people, ...(seat ? [] : [ear])]) {
-      const feet = p.z > 1.95 ? p.z - 1.55 : 0;
+      const g = p.g || 0, feet = p.z - g > 1.95 ? p.z - 1.55 : g;
       if (p.talking) put('drum', place([p.x, p.y, feet + 0.012], [0.62, 0.62, 0.004]), p.color, { alpha: 0.35, glow: 1 });
       if (p.selected && !seat) { put('drum', place([p.x, p.y, feet + 0.02], [0.38, 0.38, 0.004]), '#ffffff', { alpha: 0.6, glow: 1 }); }
     }

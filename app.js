@@ -1,4 +1,5 @@
-import { MATERIALS, acoustics, bearing, createSpace, paths } from './engine.js';
+import { MATERIALS, acoustics, bearing, clarity, createSpace, paths } from './engine.js';
+import { SHAPES, goodShape, groundAt, keepIn, outline, patch, route, seatsOf, wallsOf } from './rooms.js';
 import * as M from './project.js';
 import * as X from './match.js';
 import { durations, gather } from './files.js';
@@ -103,7 +104,7 @@ let stopAt = null;                   // plays one take, then stops
 let onward = false;                  // waiting to go on to the next scene
 let ctx, out, space, strips = new Map(), nodes = [], t0 = 0, playing = false, recording = null;
 const held = {};                     // things being dragged right now, overriding their movement
-const poseIn = (r, w, t, over) => { const p = over || M.poseAt(w, t); return { x: clamp(p.x, 0.2, r.w - 0.2), y: clamp(p.y, 0.2, r.d - 0.2), z: clamp(w.z, 0.1, r.open ? 6 : r.h - 0.1), f: p.f }; };
+const poseIn = (r, w, t, over) => { const p = over || M.poseAt(w, t), q = keepIn(r, p), g = groundAt(r, q.x, q.y); return { ...q, g, z: clamp(w.z + g, 0.1, r.open ? 6 : r.h - 0.1), f: p.f }; };
 const pose = (id, t) => poseIn(P.room, whoOf(id), t, held[id]);
 const sceneAt = (id, t) => { const e = pose('ear', t); return { room: P.room, ear: e, facing: e.f, voice: pose(id, t) }; };
 const audible = t => !t.mute && (t.solo || !S.cast.some(x => x.solo));
@@ -213,8 +214,8 @@ function drawPlan() {
   for (let i = step; i < r.d; i += step) grid += `M${x0} ${map.y - i * s}H${x0 + r.w * s}`;
   const e = pose('ear', t), [ex, ey] = px(e);
   const line = w => `M${w.keys.map(k => px(k).map(n => n.toFixed(1)).join(' ')).join('L')}`;
-  let html = `${r.open ? `<rect width="${W}" height="${H}" fill="${FLOOR[r.floor]}"/>` : ''}<rect x="${x0}" y="${y0}" width="${r.w * s}" height="${r.d * s}" fill="${FLOOR[r.floor]}" stroke="${r.open ? 'none' : FLOOR[r.walls]}" stroke-width="16" paint-order="stroke"/>
-    ${r.open ? '' : `<rect x="${x0}" y="${y0}" width="${r.w * s}" height="${r.d * s}" fill="none" stroke="${DARK}" stroke-width="2"/>`}<path d="${grid}" stroke="${DARK}" stroke-opacity=".13"/>${(P.places || []).map(q => { const [x, y] = px(q); return `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" rx="3" fill="#fff" fill-opacity=".8" stroke="${DARK}" stroke-width="1.5"/><text x="${x}" y="${y + 22}" text-anchor="middle" fill="${DARK}" fill-opacity=".8">${esc(q.name)}</text>`; }).join('')}`;
+  const edge = `M${outline(r).map(([x, y]) => px({ x, y }).map(n => n.toFixed(1)).join(' ')).join('L')}Z`, area = (q, style) => { const a = patch(r, q), [x, y] = px({ x: a.x, y: a.y + a.d }); return `<rect x="${x}" y="${y}" width="${a.w * s}" height="${a.d * s}" ${style}/>`; }, tint = r.seats && !r.open ? tintsNow() : null;
+  let html = `<defs><clipPath id="planWalls"><path d="${edge}"/></clipPath></defs>${r.open ? `<rect width="${W}" height="${H}" fill="${FLOOR[r.floor]}"/>` : `<path d="${edge}" fill="${FLOOR[r.floor]}" stroke="${FLOOR[r.walls]}" stroke-width="16" stroke-linejoin="round" paint-order="stroke"/><path d="${edge}" fill="none" stroke="${DARK}" stroke-width="2"/>`}<g clip-path="url(#planWalls)">${r.open || !r.stage ? '' : area(r.stage, `fill="#c98f5a" stroke="${DARK}" stroke-width="2"`)}${r.open ? '' : seatsOf(r).map((q, i) => { const [x, y] = px(q), k = Math.max(2, 0.46 * s); return `<rect x="${(x - k / 2).toFixed(1)}" y="${(y - k / 2).toFixed(1)}" width="${k.toFixed(1)}" height="${k.toFixed(1)}" rx="${(k / 4).toFixed(1)}" fill="${tint ? tint[i] : '#8c3a4b'}"/>`; }).join('')}</g><path d="${grid}" stroke="${DARK}" stroke-opacity=".13" clip-path="url(#planWalls)"/>${(P.places || []).map(q => { const [x, y] = px(q); return `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" rx="3" fill="#fff" fill-opacity=".8" stroke="${DARK}" stroke-width="1.5"/><text x="${x}" y="${y + 22}" text-anchor="middle" fill="${DARK}" fill-opacity=".8">${esc(q.name)}</text>`; }).join('')}`;
   if (sel.who !== 'ear' && track(sel.who)) {
     const v = pose(sel.who, t), [vx, vy] = px(v); let b = '';
     if (!r.open) for (const [ax, w] of [['x', 0], ['x', r.w], ['y', 0], ['y', r.d]]) {
@@ -236,15 +237,16 @@ function drawPlan() {
       <circle cx="${x}" cy="${y}" r="15" fill="${COLORS[k.color]}" stroke="#fff" stroke-width="2" ${audible(k) ? '' : 'fill-opacity=".45"'}/><path d="M${x - 5} ${y - 3}v6M${x} ${y - 6}v12M${x + 5} ${y - 3}v6" stroke="#fff" stroke-width="3" stroke-linecap="round"/>${label(x, y, present(k.id, t) ? k.name : `${k.name} (offstage)`)}</g>`;
   }
   if (stroke) html += `<path d="M${stroke.map(p => px(p).join(' ')).join('L')}" fill="none" stroke="${DARK}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`;
-  const focus = document.activeElement?.dataset?.drag;
+  if (editing && !r.open) html += handles();
+  const focus = document.activeElement?.dataset?.drag, held2 = document.activeElement?.dataset?.edit;
   svg.innerHTML = html;
-  if (focus) svg.querySelector(`[data-drag="${focus}"]`)?.focus({ preventScroll: true });
+  if (focus) svg.querySelector(`[data-drag="${focus}"]`)?.focus({ preventScroll: true }); else if (held2) svg.querySelector(`[data-edit="${held2}"]`)?.focus({ preventScroll: true });
 }
 function tellWhere() {
   const t = now(), id = sel.who !== 'ear' && track(sel.who) ? sel.who : P.tracks[0]?.id;
   if (id) {
-    const sc = sceneAt(id, t), m = paths(sc)[0].dist, b = Math.round(bearing(sc)), q = Math.abs(b);
-    $('where').textContent = !present(id, t) ? `${track(id).name} is offstage now` : `${track(id).name} is ${m.toFixed(1)} m away, ${m < 0.1 ? 'on top of you' : q < 8 ? 'straight ahead' : q > 172 ? 'directly behind you' : `${q}° to your ${b > 0 ? 'right' : 'left'}${q > 100 ? ', behind you' : ''}`}`;
+    const sc = sceneAt(id, t), way = route(P.room, sc.ear, sc.voice), m = Math.hypot(sc.voice.x - sc.ear.x, sc.voice.y - sc.ear.y, sc.voice.z - sc.ear.z), b = Math.round(bearing(sc)), q = Math.abs(b);
+    $('where').textContent = !present(id, t) ? `${track(id).name} is offstage now` : `${track(id).name} is ${m.toFixed(1)} m away, ${m < 0.1 ? 'on top of you' : q < 8 ? 'straight ahead' : q > 172 ? 'directly behind you' : `${q}° to your ${b > 0 ? 'right' : 'left'}${q > 100 ? ', behind you' : ''}`}${way.length > 2 ? ', round the corner' : ''}`;
   } else $('where').textContent = 'Add a voice to begin.';
 }
 // ---------- 3D and seat views ----------
@@ -262,23 +264,23 @@ const shownPeople = t => P.tracks.filter(x => x.id === sel.who || held[x.id] || 
 const speakingNow = (k, t) => audible(k) && (playing || recording) && k.clips.some(c => t >= c.start && t < M.clipEnd(c));
 /** The direct path and the first bounce off each surface, as in the engine. */
 function soundPaths(v, e) {
-  const r = P.room, out = [], faces = r.open ? [['z', 0]] : [['x', 0], ['x', r.w], ['y', 0], ['y', r.d], ['z', 0], ['z', r.h]];
+  const r = P.room; if (r.shape && !r.open) return paths({ room: r, voice: v, ear: e, facing: 0 }).filter(p => p.order === 1 && p.pts && p.gain > 1e-3 && !(p.id === 'df' && r.seats)).map(p => p.pts); const out = [], faces = r.open ? [['z', 0]] : [['x', 0], ['x', r.w], ['y', 0], ['y', r.d], ['z', 0], ['z', r.h]];
   for (const [ax, wall] of faces) { const p = Math.abs(v[ax] - wall), q = Math.abs(e[ax] - wall), u = p + q ? p / (p + q) : 0.5, hit = {}; for (const k of 'xyz') hit[k] = k === ax ? wall : v[k] + (e[k] - v[k]) * u; out.push([[v.x, v.y, v.z], [hit.x, hit.y, hit.z], [e.x, e.y, e.z]]); }
   return out;
 }
 function drawSolid() {
-  const t = now(), r = P.room, seat = look === 'seat', e = pose('ear', t), ground = w => w.keys.map(k => [k.x, k.y, 0.03]), lines = [], people = shownPeople(t).map(k => ({ id: k.id, ...pose(k.id, t), color: COLORS[k.color], alpha: present(k.id, t) ? 1 : 0.35, selected: sel.who === k.id, talking: speakingNow(k, t) }));
+  const t = now(), r = P.room, seat = look === 'seat', e = pose('ear', t), ground = w => w.keys.flatMap((k, i) => { const n = w.keys[i + 1], m = n && (r.stage || r.seats) ? Math.ceil(Math.hypot(n.x - k.x, n.y - k.y) / 0.4) : 1; return Array.from({ length: m || 1 }, (_, u) => { const x = n ? k.x + ((n.x - k.x) * u) / m : k.x, y = n ? k.y + ((n.y - k.y) * u) / m : k.y; return [x, y, groundAt(r, x, y) + 0.03]; }); }), lines = [], people = shownPeople(t).map(k => ({ id: k.id, ...pose(k.id, t), color: COLORS[k.color], alpha: present(k.id, t) ? 1 : 0.35, selected: sel.who === k.id, talking: speakingNow(k, t) }));
   if (!seat) for (const w of [P.ear, ...shownPeople(t)]) if (w.keys.length > 1) lines.push({ points: ground(w), color: w === P.ear ? BLUE : COLORS[w.color], width: 1.1 });
-  if (stroke) lines.push({ points: stroke.map(p => [p.x, p.y, 0.04]), color: DARK, width: 2.6 });
-  const s = people.find(p => p.selected); if (s && !seat) { for (const points of soundPaths(s, e)) lines.push({ points, color: PALE, alpha: 0.55, width: 0.45 }); lines.push({ points: [[s.x, s.y, s.z], [e.x, e.y, e.z]], color: s.color, width: 1 }); }
-  solid.pad = pad; solid.draw({ room: r, floor: FLOOR[r.floor], wall: FLOOR[r.walls], ceiling: FLOOR[r.ceiling], sky: r.open ? (matchMedia('(prefers-color-scheme:dark)').matches ? [0.1, 0.13, 0.2] : [0.78, 0.88, 0.94]) : seat ? [0.1, 0.08, 0.11] : HOUSE, ink: PALE, seat, people, ear: { ...e, color: BLUE, selected: sel.who === 'ear' }, lines, places: P.places || [] });
+  if (stroke) lines.push({ points: stroke.map(p => [p.x, p.y, groundAt(r, p.x, p.y) + 0.04]), color: DARK, width: 2.6 });
+  const s = people.find(p => p.selected); if (s && !seat) { for (const points of soundPaths(s, e)) lines.push({ points, color: PALE, alpha: 0.55, width: 0.45 }); const way = route(r, s, e); lines.push({ points: way.map((p, i) => [p.x, p.y, s.z + ((e.z - s.z) * i) / (way.length - 1)]), color: s.color, width: 1 }); }
+  solid.pad = pad; solid.draw({ room: r, floor: FLOOR[r.floor], wall: FLOOR[r.walls], ceiling: FLOOR[r.ceiling], sky: r.open ? (matchMedia('(prefers-color-scheme:dark)').matches ? [0.1, 0.13, 0.2] : [0.78, 0.88, 0.94]) : seat ? [0.1, 0.08, 0.11] : HOUSE, ink: PALE, seat, people, ear: { ...e, color: BLUE, selected: sel.who === 'ear' }, lines, places: (P.places || []).map(q => ({ ...q, g: groundAt(r, q.x, q.y) })), tints: r.seats && !r.open ? tintsNow() : null });
   drawTags(people, e, seat);
 }
 const tagWide = text => text.length * 8.2 + 26;
 /** Name tags are real buttons over the picture, so people can be found and moved without a mouse. */
 function drawTags(people, e, seat) {
   const { W, H } = solid.size(), seen = new Set(), taken = [], edge = { left: 0, right: 0 };
-  const want = [...people.map(p => ({ id: p.id, p: [p.x, p.y, p.z + 0.24], text: p.alpha < 1 ? `${track(p.id).name} (offstage)` : track(p.id).name, on: p.selected, c: p.color, talk: p.talking })), ...(seat ? [] : [{ id: 'ear', p: [e.x, e.y, e.z + 0.26], text: 'You', on: sel.who === 'ear', c: BLUE }]), ...(P.places || []).map(q => ({ id: `place:${q.name}`, p: [q.x, q.y, 0.36], text: q.name, place: true }))];
+  const want = [...people.map(p => ({ id: p.id, p: [p.x, p.y, p.z + 0.24], text: p.alpha < 1 ? `${track(p.id).name} (offstage)` : track(p.id).name, on: p.selected, c: p.color, talk: p.talking })), ...(seat ? [] : [{ id: 'ear', p: [e.x, e.y, e.z + 0.26], text: 'You', on: sel.who === 'ear', c: BLUE }]), ...(P.places || []).map(q => ({ id: `place:${q.name}`, p: [q.x, q.y, groundAt(P.room, q.x, q.y) + 0.36], text: q.name, place: true }))];
   for (const w of want) w.s = solid.screen(w.p);
   want.sort((a, b) => !!b.on - !!a.on || a.s.depth - b.s.depth); const who = want.find(w => w.on); if (who && !seat && !who.s.behind) want.splice(1, 0, { id: 'raise', p: who.p, s: who.s, text: '↕', c: who.c });
   for (const w of want) {
@@ -305,12 +307,12 @@ function grabbed(e) {
   }
   let best = null, close = Infinity;
   for (const [id, p] of [...shownPeople(t).map(k => [k.id, pose(k.id, t)]), ...(seat ? [] : [['ear', ear]])]) {
-    const a = solid.screen([p.x, p.y, p.z + 0.1]), b = solid.screen([p.x, p.y, p.z > 1.95 ? p.z - 1.55 : 0]); if (a.behind || b.behind) continue;
+    const a = solid.screen([p.x, p.y, p.z + 0.1]), b = solid.screen([p.x, p.y, p.z - p.g > 1.95 ? p.z - 1.55 : p.g]); if (a.behind || b.behind) continue;
     const dx = b.x - a.x, dy = b.y - a.y, u = clamp(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1), wide = Math.max(14, 0.24 / solid.scale([p.x, p.y, p.z])); if (Math.hypot(a.x + dx * u - x, a.y + dy * u - y) < wide && a.depth < close) { close = a.depth; best = id; }
   }
   return best;
 }
-const inRoom = p => ({ x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) }), topOf = id => (P.room.open ? 6 : Math.min(12, P.room.h - 0.1));
+const inRoom = p => keepIn(P.room, p), topOf = id => (P.room.open ? 6 : Math.min(12, P.room.h - 0.1));
 
 $('view').addEventListener('pointerdown', e => {
   if (narrow.matches && !$('side').hidden) { openSide(false); return; }
@@ -322,9 +324,10 @@ $('view').addEventListener('pointerdown', e => {
     nextCueSoon(); return;
   }
   if (drawing) { e.preventDefault(); if (!p) return; stroke = [inRoom(p)]; $('view').setPointerCapture(e.pointerId); return; }
+  const grip2 = editing && e.target.closest('[data-edit]'); if (grip2) { e.preventDefault(); $('view').setPointerCapture(e.pointerId); return startEdit(grip2.dataset.edit, p); }
   const what = e.button ? null : grabbed(e); e.preventDefault(); $('view').setPointerCapture(e.pointerId);
-  if (!what) { drag = { what: 'camera', last: inView(e), slide: look === 'orbit' && (e.shiftKey || e.button === 2), v: [0, 0], at: e.timeStamp }; if (look !== 'plan') $('solid').focus({ preventScroll: true }); return; }
-  const id = what === 'turn' ? 'ear' : what === 'raise' ? sel.who : what, w = pose(id, now()), z = look === 'plan' ? 0 : w.z * 0.6, q = spotAt(e, z) || w;
+  if (!what) { drag = { what: 'camera', last: inView(e), slide: look === 'orbit' && (e.shiftKey || e.button === 2), v: [0, 0], tap: e.button ? null : inView(e), at: e.timeStamp }; if (look !== 'plan') $('solid').focus({ preventScroll: true }); return; }
+  const id = what === 'turn' ? 'ear' : what === 'raise' ? sel.who : what, w = pose(id, now()), z = look === 'plan' ? 0 : w.g + (w.z - w.g) * 0.6, q = spotAt(e, z) || w;
   if (what !== 'raise' && what !== 'turn') select(id); drag = { what, id, z, dx: w.x - q.x, dy: w.y - q.y, z0: whoOf(id).z, y0: e.clientY, unit: look === 'plan' ? 0 : solid.scale([w.x, w.y, w.z]), moved: false };
 });
 $('view').addEventListener('pointermove', e => {
@@ -332,8 +335,9 @@ $('view').addEventListener('pointermove', e => {
   if (fingers.has(e.pointerId)) { if (fingers.size === 2 && look !== 'seat') { const [f, g] = [...fingers.values()], was = Math.hypot(f[0] - g[0], f[1] - g[1]); fingers.set(e.pointerId, here2); const [m, n] = [...fingers.values()], is = Math.hypot(m[0] - n[0], m[1] - n[1]), mid = [(m[0] + n[0]) / 2, (m[1] + n[1]) / 2]; slideBy([(f[0] + g[0]) / 2, (f[1] + g[1]) / 2], mid); if (was > 10) zoomAt(is / was, ...mid); return; } fingers.set(e.pointerId, here2); }
   if (stroke) { const p = spotAt(e); if (!p) return; const q = inRoom(p), l = stroke.at(-1); if (Math.hypot(q.x - l.x, q.y - l.y) > 0.05) { stroke.push(q); draw(); } return; }
   if (!drag) return;
+  if (drag.what === 'edit') return moveEdit(drag, spotAt(e));
   if (drag.what === 'camera') {
-    const dx = here2[0] - drag.last[0], dy = here2[1] - drag.last[1]; drag.last = here2; if (!dx && !dy) return;
+    const dx = here2[0] - drag.last[0], dy = here2[1] - drag.last[1]; drag.last = here2; if (!dx && !dy) return; if (drag.tap && Math.hypot(here2[0] - drag.tap[0], here2[1] - drag.tap[1]) > 5) drag.tap = null;
     if (look === 'plan' || drag.slide) return slideBy([here2[0] - dx, here2[1] - dy], here2);
     if (look === 'orbit') { solid.spin(dx, dy); const dt = Math.max(1, e.timeStamp - drag.at); drag.at = e.timeStamp; drag.v = [drag.v[0] * 0.5 + (dx / dt) * 8, drag.v[1] * 0.5 + (dy / dt) * 8]; } else { solid.tilt(dy); const w = pose('ear', now()); drag.id = 'ear'; drag.moved = true; held.ear = { ...w, f: (w.f - dx * 0.25 + 360) % 360 }; if (recMove && playing && !take) take = { id: 'ear', keys: [] }; if (!playing) place(); }
     draw(); return;
@@ -357,7 +361,9 @@ function drop() {
     return;
   }
   if (!drag) return;
-  const { id, moved, what, v: v0, at: since } = drag; drag = null;
+  const { id, moved, what, v: v0, at: since, tap } = drag; drag = null;
+  if (what === 'edit') { commit(); syncAudio(); return; }
+  if (tap && sitAt(tap)) return;
   if (take) return endTake();
   if (what === 'raise') { commit(); return; }
   if (what === 'camera' && !id) { if (v0 && !calm.matches && Math.hypot(...v0) > 1.5 && performance.now() - since < 60) coast = v0; return; }
@@ -381,7 +387,61 @@ const fitUi = () => { $('fit').hidden = look === 'seat' || (look === 'plan' ? fl
 $('fit').onclick = fitView;
 $('view').addEventListener('wheel', e => { if (look === 'seat') return; e.preventDefault(); zoomAt(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015)), ...inView(e)); }, { passive: false });
 $('view').addEventListener('contextmenu', e => { if (look === 'orbit') e.preventDefault(); });
-$('view').addEventListener('dblclick', e => { if (!e.target.closest('[data-drag]')) { if (look === 'orbit') solid.home(); fitView(); } });
+$('view').addEventListener('dblclick', e => { const c = e.target.closest('[data-edit]')?.dataset.edit; if (c) { if (/^c/.test(c)) dropCorner(+c.slice(1)); return; } if (!e.target.closest('[data-drag]')) { if (look === 'orbit') solid.home(); fitView(); } });
+
+// ---------- Shape, stage and seats ----------
+let editing = false, tintKey = '', tintAt = 0, tints = null;
+const CLEAR = [['#2f9e8f', 'Clear', 3], ['#e9b44c', 'Takes effort', 0], ['#d1495b', 'Blurred', -Infinity]];
+const speaker = () => track(sel.who) || P.tracks[0];
+/** A colour for every seat, by how clearly it hears the selected voice. Null when the map is off. */
+function tintsNow() {
+  const k = speaker(); if (!$('clear').checked || !k) { tintKey = ''; tints = null; return null; }
+  const v = pose(k.id, now()), key = JSON.stringify([P.room, Math.round(v.x * 4), Math.round(v.y * 4), Math.round(v.z * 10), k.id]); if (key === tintKey || (playing && tints && performance.now() - tintAt < 500)) return tints;
+  tintKey = key; tintAt = performance.now(); const tally = [0, 0, 0]; tints = seatsOf(P.room).map(s => { const c = clarity(P.room, v, { x: s.x, y: s.y, z: s.z + 1.2 }), i = CLEAR.findIndex(x => c >= x[2]); tally[i]++; return CLEAR[i][0]; });
+  $('legend').innerHTML = CLEAR.map(([c, name], i) => `<li style="--c:${c}">${name}<b>${tally[i]}</b></li>`).join(''); $('legendT').textContent = `How clearly each seat hears ${k.name}`; return tints;
+}
+/** Sits the listener in the seat under a tap, looking at the stage. */
+function sitAt([x, y]) {
+  if (look === 'seat' || editing || P.room.open || !P.room.seats) return false; let best = null, close = look === 'plan' ? Math.max(10, 0.4 * map.s) : 22;
+  for (const s of seatsOf(P.room)) { const q = look === 'plan' ? { x: px(s)[0], y: px(s)[1] } : solid.screen([s.x, s.y, s.z + 0.5]); if (q.behind) continue; const d = Math.hypot(q.x - x, q.y - y); if (d < close) { close = d; best = s; } }
+  if (!best) return false; P.ear.z = 1.2; setPose('ear', { ...best, f: faceStage(best) }); const k = speaker(), c = k && clarity(P.room, pose(k.id, now()), pose('ear', now())); commit(`You are in row ${best.row}, seat ${best.n}.${k ? ` ${k.name} is ${CLEAR.find(q => c >= q[2])[1].toLowerCase().replace('takes effort', 'an effort to follow')} here.` : ''} Choose My seat to look.`); return true;
+}
+const faceStage = s => { if (!P.room.stage) return s.f; const a = patch(P.room, P.room.stage); return ((Math.atan2(a.x + a.w / 2 - s.x, a.y + a.d / 2 - s.y) * 180) / Math.PI + 360) % 360; };
+const onStage = i => { const a = patch(P.room, P.room.stage), n = Math.max(2, P.tracks.length), u = ((i % 6) + 0.5) / Math.min(6, n); return keepIn(P.room, { x: a.x + a.w * (0.2 + 0.6 * Math.min(1, u)), y: a.y + a.d * (0.45 + 0.18 * (i % 2)) }, 0.3); };
+/** Voices on the stage, and you in a good seat. */
+function takePlaces(quietly) {
+  if (P.room.stage) P.tracks.forEach((k, i) => { Object.assign(k, onStage(i), { keys: [] }); });
+  const l = seatsOf(P.room), mid = l.length && l.reduce((a, s) => (Math.hypot(s.x - P.room.w / 2, (s.row - Math.max(...[l.at(-1).row]) * 0.45) * 0.95) < Math.hypot(a.x - P.room.w / 2, (a.row - l.at(-1).row * 0.45) * 0.95) ? s : a), l[0]);
+  if (mid) Object.assign(P.ear, { x: mid.x, y: mid.y, z: 1.2, f: faceStage(mid), keys: [] }); if (!quietly) commit(P.room.stage ? 'Voices are on the stage and you are in the audience. Undo puts everyone back.' : 'You are in the audience. Undo puts you back.');
+}
+function newRoom(more, note) { Object.assign(P.room, more); P.preset = 'custom'; commit(note); syncAudio(); }
+$('shape').innerHTML = `${Object.entries(SHAPES).map(([k, s]) => `<option value="${k}">${s.name}</option>`).join('')}<option value="own" hidden>My own shape</option>`;
+$('shape').onchange = e => newRoom({ shape: SHAPES[e.target.value].shape });
+$('hasStage').onchange = e => newRoom({ stage: e.target.checked ? { x: 0.2, y: 0.76, w: 0.6, d: 0.2, h: 0.6 } : null });
+$('hasSeats').onchange = e => { const top = P.room.stage && P.room.stage.y > 0.3 ? P.room.stage.y - 0.06 : 0.94; newRoom({ seats: e.target.checked ? { x: 0.1, y: 0.05, w: 0.8, d: top - 0.05, rise: P.room.d > 9 ? 0.15 : 0, full: 0.5 } : null }, e.target.checked ? 'Tap a seat to listen from it.' : ''); };
+$('takePlaces').onclick = () => takePlaces(); $('clear').onchange = () => { tintKey = ''; $('legendBox').hidden = !$('clear').checked; refresh(); };
+$('editRoom').onclick = () => setEdit(!editing);
+function setEdit(on) {
+  editing = on && !P.room.open; $('editRoom').setAttribute('aria-pressed', editing); $('editRoom').textContent = editing ? 'Done' : 'Edit the layout'; if (editing) { if (look !== 'plan') setLook('plan', true); say('Drag a corner, the stage or the seats. A small dot adds a corner, and a double-click removes one.'); } else if (on) say('Open air has no walls to edit.'); else say(''); draw();
+}
+function handles() {
+  const r = P.room, dot = (id, p, k, name) => { const [x, y] = px({ x: p[0], y: p[1] }); return `<g data-edit="${id}" tabindex="0" role="button" aria-label="${name}"><circle cx="${x}" cy="${y}" r="18" fill="transparent"/><circle cx="${x}" cy="${y}" r="${k}" fill="#fff" stroke="${DARK}" stroke-width="2.5"/></g>`; };
+  const box = (id, name) => { if (!r[id]) return ''; const a = patch(r, r[id]), [x, y] = px({ x: a.x, y: a.y + a.d }), w = a.w * map.s, d = a.d * map.s; return `<g data-edit="${id}" tabindex="0" role="button" aria-label="Move the ${name}"><rect x="${x}" y="${y}" width="${w}" height="${d}" rx="4" fill="#fff" fill-opacity=".16" stroke="#fff" stroke-width="3"/><text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" fill="${DARK}" stroke="#fff" stroke-width="4" paint-order="stroke">${name}</text></g><g data-edit="${id}:size" tabindex="0" role="button" aria-label="Resize the ${name}"><rect x="${x + w - 18}" y="${y + d - 18}" width="36" height="36" fill="transparent"/><rect x="${x + w - 8}" y="${y + d - 8}" width="16" height="16" rx="3" fill="#fff" stroke="${DARK}" stroke-width="2.5"/></g>`; };
+  return `<g class="edit">${box('seats', 'seats')}${box('stage', 'stage')}${wallsOf(r).map((s, i) => (wallsOf(r).length < 16 ? dot(`m${i}`, [(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2], 5, `Add a corner on wall ${i + 1}`) : '')).join('')}${outline(r).map((c, i) => dot(`c${i}`, c, 9, `Corner ${i + 1}`)).join('')}</g>`;
+}
+const cornersNow = () => P.room.shape || [[0, 0], [1, 0], [1, 1], [0, 1]];
+function startEdit(id, p) {
+  if (/^m/.test(id)) { const i = +id.slice(1), c = cornersNow(), a = c[i], b = c[(i + 1) % c.length]; P.room.shape = [...c.slice(0, i + 1), [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], ...c.slice(i + 1)]; id = `c${i + 1}`; }
+  drag = { what: 'edit', part: id, from: p, was: /^c/.test(id) ? cornersNow() : { ...P.room[id.split(':')[0]] } }; draw();
+}
+/** Moves a corner, the stage or the seats to follow the pointer. Snaps to 10 cm. */
+function moveEdit(d, p) {
+  const r = P.room, snap2 = (v, size) => Math.round(v * size * 10) / 10 / size; P.preset = 'custom';
+  if (/^c/.test(d.part)) { const i = +d.part.slice(1), next = d.was.map(c => [...c]); next[i] = [clamp(snap2(p.x / r.w, r.w), 0, 1), clamp(snap2(p.y / r.d, r.d), 0, 1)]; if (goodShape(next)) r.shape = next; }
+  else { const [k, size] = d.part.split(':'), dx = (p.x - d.from.x) / r.w, dy = (p.y - d.from.y) / r.d, a = d.was; if (size) { const w = clamp(snap2(a.w + dx, r.w), 0.05, 1 - a.x), h2 = clamp(snap2(a.d - dy, r.d), 0.05, a.y + a.d); r[k] = { ...a, w, d: h2, y: a.y + a.d - h2 }; } else r[k] = { ...a, x: clamp(snap2(a.x + dx, r.w), 0, 1 - a.w), y: clamp(snap2(a.y + dy, r.d), 0, 1 - a.d) }; }
+  refresh();
+}
+function dropCorner(i) { const c = cornersNow().filter((_, k) => k !== i); if (goodShape(c)) newRoom({ shape: c }, 'Corner removed.'); else say('A room needs at least three corners.'); }
 
 // ---------- Panels that float over the room ----------
 const calm = matchMedia('(prefers-reduced-motion:reduce)'), narrow = matchMedia('(max-width:860px)');
@@ -421,11 +481,13 @@ $('solid').addEventListener('keydown', e => {
   setPose('ear', k[0] ? { ...p, f: (p.f + k[0] * 10 + 360) % 360 } : { ...p, ...inRoom({ x: p.x + Math.sin(f) * 0.25 * k[1], y: p.y + Math.cos(f) * 0.25 * k[1] }) }); commit();
 });
 $('view').addEventListener('keydown', e => {
+  const ed = e.target.dataset?.edit, way2 = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+  if (ed) { if (/^c/.test(ed) && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); e.stopPropagation(); dropCorner(+ed.slice(1)); } else if (way2) { e.preventDefault(); const by = e.shiftKey ? 1 : 0.1, n = /^m/.test(ed) ? `c${+ed.slice(1) + 1}` : ed, i = /^c/.test(n) ? +n.slice(1) : -1; startEdit(ed, { x: 0, y: 0 }); const d = drag; drag = null; moveEdit(d, i >= 0 ? { x: d.was[i][0] * P.room.w + way2[0] * by, y: d.was[i][1] * P.room.d + way2[1] * by } : { x: way2[0] * by, y: way2[1] * by }); commit(); syncAudio(); $('stage').querySelector(`[data-edit="${n}"]`)?.focus({ preventScroll: true }); } return; }
   const id = e.target.dataset?.drag, k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]; if (!id || id === 'turn') return;
   if (e.key === 'Enter') return select(id);
   if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); select(id); const w = whoOf(id); w.z = clamp(w.z + (e.key === 'PageUp' ? 0.1 : -0.1), 0.2, topOf(id)); commit(); return; }
   if (!k) return; e.preventDefault(); select(id); const p = pose(id, now()), by = e.shiftKey ? 1 : 0.25;
-  setPose(id, { ...p, x: clamp(p.x + k[0] * by, 0.2, P.room.w - 0.2), y: clamp(p.y + k[1] * by, 0.2, P.room.d - 0.2) }); commit();
+  setPose(id, { ...p, ...inRoom({ x: p.x + k[0] * by, y: p.y + k[1] * by }) }); commit();
 });
 
 // ---------- Timeline ----------
@@ -510,7 +572,7 @@ function addTrack(person = null) {
   if (!person && S.cast.length >= M.MAX_CAST) return say(`A story can hold ${M.MAX_CAST} voices.`);
   const n = P.tracks.length, a = ((n * 100 + 60) * Math.PI) / 180, e = pose('ear', now()), r = Math.min(P.room.w, P.room.d) * 0.33;
   if (!person) { person = M.newPerson(S.cast.length); const used = S.cast.map(k => k.color); person.color = [0, 1, 2, 3, 4, 5, 6, 7].find(c => !used.includes(c)) ?? S.cast.length % 8; S.cast.push(person); }
-  const t = newPart(person, clamp(e.x + Math.sin(a) * r, 0.4, P.room.w - 0.4), clamp(e.y + Math.cos(a) * r, 0.4, P.room.d - 0.4));
+  const spot = P.room.stage ? onStage(n) : keepIn(P.room, { x: e.x + Math.sin(a) * r, y: e.y + Math.cos(a) * r }, 0.4), t = newPart(person, spot.x, spot.y);
   sel = { who: t.id, clip: null, key: null }; showTab('voice'); commit(); return t;
 }
 
@@ -609,6 +671,7 @@ const SL = {
   tGain: [() => selTrack()?.gain, v => { selTrack().gain = v; }, pc], tZ: [() => selTrack()?.z, v => { selTrack().z = v; }, m2],
   cGain: [() => clipNow()?.gain, v => { clipNow().gain = v; }, pc, 1], cIn: [() => clipNow()?.fadeIn, v => { const c = clipNow(); c.fadeIn = Math.min(v, M.clipLength(c) - c.fadeOut); }, sec, 1], cOut: [() => clipNow()?.fadeOut, v => { const c = clipNow(); c.fadeOut = Math.min(v, M.clipLength(c) - c.fadeIn); }, sec, 1],
   eF: [() => pose('ear', now()).f, v => setPose('ear', { ...pose('ear', now()), f: v }), v => `${Math.round(v)}°`], eZ: [() => P.ear.z, v => { P.ear.z = v; }, m2], vol: [() => P.volume, v => { P.volume = v; }, pc],
+  stH: [() => P.room.stage?.h, v => { P.room.stage = { ...P.room.stage, h: v }; P.preset = 'custom'; }, m2], seR: [() => P.room.seats?.rise, v => { P.room.seats = { ...P.room.seats, rise: v }; P.preset = 'custom'; }, v => `${Math.round(v * 100)} cm`], seF: [() => P.room.seats?.full, v => { P.room.seats = { ...P.room.seats, full: v }; P.preset = 'custom'; }, pc],
   w: [() => P.room.w, v => rm('w', v), m1], d: [() => P.room.d, v => rm('d', v), m1], h: [() => P.room.h, v => rm('h', v), m1], furnish: [() => P.room.furnish, v => rm('furnish', v), pc],
 };
 const rm = (k, v) => { P.room[k] = v; P.preset = 'custom'; };
@@ -620,9 +683,10 @@ const opts = o => Object.entries(o).map(([k, v]) => `<option value="${k}">${v.na
 $('preset').innerHTML = `${opts(M.PRESETS)}<option value="custom" hidden>Custom room</option>`;
 for (const id of ['walls', 'floor', 'ceiling']) { $(id).innerHTML = opts(MATERIALS); $(id).onchange = e => { rm(id, e.target.value); commit(); syncAudio(); }; }
 function useRoom(r, preset) {
+  if (editing && r.open) setEdit(false);
   const old = P.room, k = Math.min(r.w / old.w, r.d / old.d, 1); // keep distances unless the new room is too small
   for (const w of [P.ear, ...P.tracks]) { const f = p => { p.x = r.w / 2 + (p.x - old.w / 2) * k; p.y = r.d / 2 + (p.y - old.d / 2) * k; }; f(w); w.keys.forEach(f); }
-  P.room = r; P.preset = preset; commit(); syncAudio();
+  P.room = r; P.preset = preset; const still = ![P.ear, ...P.tracks].some(w => w.keys.length), show = (r.stage || r.seats) && !r.open; if (show && still) takePlaces(true); commit(show ? (still ? 'Voices are on the stage. Tap any seat to listen from there.' : 'Tap any seat to listen from there. “Take your places” puts the voices on stage, and clears their movement.') : ''); syncAudio();
 }
 $('preset').onchange = e => useRoom(M.roomOf(e.target.value), e.target.value);
 $('detail').onchange = e => { P.detail = e.target.value; commit(); syncAudio(); };
@@ -674,6 +738,7 @@ function refresh(full = false) {
   if (c) { $('cInfo').textContent = `${bank.get(c.sound)?.name || 'Clip'}. Starts at ${c.start.toFixed(1)} s and lasts ${M.clipLength(c).toFixed(1)} s.`; $('cTrack').innerHTML = P.tracks.map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join(''); $('cTrack').value = clipOf(c.id)[0].id; }
   for (const id of ['walls', 'floor', 'ceiling']) $(id).value = P.room[id];
   for (const id of ['h', 'walls', 'ceiling', 'furnish']) $(id).disabled = P.room.open;
+  { const r = P.room, own = r.shape ? Object.entries(SHAPES).find(([, s]) => JSON.stringify(s.shape) === JSON.stringify(r.shape))?.[0] || 'own' : 'box', n = seatsOf(r).length; $('shape').value = own; $('hasStage').checked = !!r.stage; $('hasSeats').checked = !!r.seats; $('stBox').hidden = !r.stage; $('seBox').hidden = !r.seats; $('takePlaces').hidden = !r.stage && !n; $('seN').textContent = n ? `${n} seats. Tap one to listen from it.` : 'No room for seats here. Make their area larger, or move it.'; $('legendBox').hidden = !$('clear').checked || !r.seats || r.open; $('indoor').hidden = r.open; }
   $('preset').value = P.preset; $('detail').value = P.detail;
   const rt = acoustics(P.room).rt[1]; $('echo').textContent = P.room.open ? 'No walls, so only the ground reflects sound.' : `Sound in this room takes ${rt.toFixed(rt < 1 ? 2 : 1)} seconds to die away.`;
   $('undo').disabled = !history.length; $('redo').disabled = !future.length;
@@ -805,13 +870,13 @@ const placeNamed = n => P.places.find(p => p.name === n);
 /** Where a cue says to go, if that is already clear. */
 function spotFor(c) {
   if (c.t === null || !track(c.who)) return null;
-  const others = t => [M.poseAt(P.ear, t), ...P.tracks.filter(k => k.id !== c.who && present(k.id, t)).map(k => M.poseAt(k, t))], inside = p => p.x > 0.3 && p.y > 0.3 && p.x < P.room.w - 0.3 && p.y < P.room.d - 0.3;
+  const others = t => [M.poseAt(P.ear, t), ...P.tracks.filter(k => k.id !== c.who && present(k.id, t)).map(k => M.poseAt(k, t))], inside = p => { const q = keepIn(P.room, p, 0.3); return Math.hypot(q.x - p.x, q.y - p.y) < 0.01; };
   if (c.kind === 'person' && track(c.target)) return M.meet(track(c.who), track(c.target), c.t, { others, inside });
   const p = c.kind === 'place' && placeNamed(c.place); return p ? M.meet(track(c.who), p, c.t, { others, inside, gap: 0.4 }) : null;
 }
 function setAim(a) { aim = a; $('view').classList.toggle('draw', !!a); if (a) { if (drawing) setDraw(false); if (recMove) setRecMove(false); say(a.place ? `Click where the ${a.place} is.` : `Click where ${track(a.cue.who).name} goes.`); } }
 function act(c, spot, note) {
-  const w = track(c.who), secs = M.walkTo(w, c.t, { x: clamp(spot.x, 0.3, P.room.w - 0.3), y: clamp(spot.y, 0.3, P.room.d - 0.3) }, { ear: M.poseAt(P.ear, c.t) }); c.cue.done = true;
+  const w = track(c.who), secs = M.walkTo(w, c.t, keepIn(P.room, spot, 0.3), { ear: M.poseAt(P.ear, c.t), way: (p, q) => route(P.room, p, q, 0.45) }); c.cue.done = true;
   setAim(null); commit(note || (secs ? `${w.name} walks there in ${secs.toFixed(1)} seconds, from ${clock(c.t)}.` : `${w.name} is already there.`));
 }
 function pickCue(id, move = true) {

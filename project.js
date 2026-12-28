@@ -1,5 +1,6 @@
 // The story document: a cast, and scenes that each have a room, movement and clips. No audio or page code here,
 // so all of it can be tested in Node.
+import { SHAPES, goodShape } from './rooms.js';
 import { MATERIALS } from './engine.js';
 
 export const RATE = 48000;
@@ -10,13 +11,16 @@ export const uid = () => Math.random().toString(36).slice(2, 10);
 export const PRESETS = {
   living:    { name: 'Living room', w: 7, d: 6, h: 2.7, walls: 'plaster', floor: 'wood', ceiling: 'plaster', furnish: 0.8 },
   bathroom:  { name: 'Bathroom', w: 3, d: 2.5, h: 2.4, walls: 'tile', floor: 'tile', ceiling: 'plaster', furnish: 0.5 },
+  flat:      { name: 'L-shaped flat', w: 9, d: 8, h: 2.6, walls: 'plaster', floor: 'wood', ceiling: 'plaster', furnish: 0.6, shape: SHAPES.ell.shape },
+  theatre:   { name: 'Theatre', w: 22, d: 25, h: 9, walls: 'wood', floor: 'carpet', ceiling: 'acoustic', furnish: 0, shape: SHAPES.fan.shape, stage: { x: 0.27, y: 0.78, w: 0.46, d: 0.2, h: 0.9 }, seats: { x: 0.04, y: 0.06, w: 0.92, d: 0.64, rise: 0.18, full: 0.5 } },
+  lecture:   { name: 'Lecture hall', w: 14, d: 15, h: 5, walls: 'wood', floor: 'carpet', ceiling: 'acoustic', furnish: 0, stage: { x: 0.2, y: 0.84, w: 0.6, d: 0.14, h: 0.3 }, seats: { x: 0.08, y: 0.05, w: 0.84, d: 0.68, rise: 0.25, full: 0.5 } },
   classroom: { name: 'Classroom', w: 9, d: 7, h: 3, walls: 'plaster', floor: 'concrete', ceiling: 'plaster', furnish: 0.6 },
   studio:    { name: 'Recording studio', w: 4, d: 3.5, h: 2.5, walls: 'acoustic', floor: 'carpet', ceiling: 'acoustic', furnish: 0.3 },
   hall:      { name: 'Hall', w: 22, d: 15, h: 8, walls: 'plaster', floor: 'wood', ceiling: 'plaster', furnish: 0.5 },
   church:    { name: 'Stone church', w: 36, d: 18, h: 14, walls: 'brick', floor: 'tile', ceiling: 'wood', furnish: 0.5 },
   outdoors:  { name: 'Open field', w: 24, d: 16, h: 3, walls: 'plaster', floor: 'grass', ceiling: 'plaster', furnish: 0, open: true },
 };
-export const roomOf = key => { const { name, ...r } = PRESETS[key]; return { open: false, ...r }; };
+export const roomOf = key => { const { name, ...r } = PRESETS[key]; return { open: false, shape: null, stage: null, seats: null, ...r }; };
 
 export const FORMATS = ['hearabouts', 'voice-studio']; // the second is the name used before the first release
 
@@ -386,9 +390,10 @@ export function cueList(scene) {
 }
 export const isMove = k => k === 'person' || k === 'place' || k === 'move';
 /** Walks someone to a spot from time t, stepping round `ear` rather than through it. Returns the seconds it takes. */
-export function walkTo(who, t, spot, { speed = 1.1, ear = null } = {}) {
+export function walkTo(who, t, spot, { speed = 1.1, ear = null, way = null } = {}) {
   const from = poseAt(who, t), stops = [from]; if (gapTo(from, spot) < 0.05) return 0;
-  if (ear && gapTo(from, ear) > 0.6 && gapTo(spot, ear) > 0.6) {
+  const round = way ? way(from, spot).slice(1, -1) : []; stops.push(...round); // round any corners in the room
+  if (!round.length && ear && gapTo(from, ear) > 0.6 && gapTo(spot, ear) > 0.6) {
     const dx = spot.x - from.x, dy = spot.y - from.y, u = clamp(((ear.x - from.x) * dx + (ear.y - from.y) * dy) / (dx * dx + dy * dy), 0, 1), near = { x: from.x + dx * u, y: from.y + dy * u }, d = gapTo(near, ear);
     if (d < 0.6) { const len = Math.hypot(dx, dy), side = d > 0.01 ? [(near.x - ear.x) / d, (near.y - ear.y) / d] : [-dy / len, dx / len]; stops.push({ x: ear.x + side[0] * 0.8, y: ear.y + side[1] * 0.8 }); }
   }
@@ -543,6 +548,7 @@ export function clean(raw, lengths) {
   if (!FORMATS.includes(raw?.format) || !(Array.isArray(raw.tracks) || Array.isArray(raw.scenes))) throw new Error('not a project');
   raw = upgrade(raw);
   const num = (v, a, b, d) => (Number.isFinite(v) ? clamp(v, a, b) : d), text = (v, d, n = 80) => (typeof v === 'string' && v.trim() ? v.slice(0, n) : d), list = (v, n) => (Array.isArray(v) ? v.slice(0, n).filter(x => x && typeof x === 'object') : []);
+  const patchOf = (q, more) => { if (!q || typeof q !== 'object') return null; const w = num(q.w, 0.05, 1, 0.5), d = num(q.d, 0.05, 1, 0.2); return { x: num(q.x, 0, 1 - w, 0), y: num(q.y, 0, 1 - d, 0), w, d, ...more(q) }; };
   const mat = (v, d) => (Object.hasOwn(MATERIALS, v) ? v : d), base = roomOf('living');
   const keys = v => list(v, 20000).filter(k => Number.isFinite(k.t) && k.t >= 0).map(k => ({ t: num(k.t, 0, 36000, 0), x: num(k.x, 0, 100, 1), y: num(k.y, 0, 100, 1), f: num(k.f, 0, 360, 0) })).sort((a, b) => a.t - b.t);
   const who = v => ({ x: num(v?.x, 0, 100, 2), y: num(v?.y, 0, 100, 2), z: num(v?.z, 0.1, 20, 1.6), f: num(v?.f, 0, 360, 0), keys: keys(v?.keys) });
@@ -569,7 +575,7 @@ export function clean(raw, lengths) {
     return {
       places: list(s.places, 100).filter(x => typeof x.name === 'string').map(x => ({ name: x.name.slice(0, 60), x: num(x.x, 0, 100, 1), y: num(x.y, 0, 100, 1) })),
       id: uid(), name: text(s.name, `Scene ${n + 1}`), setting: text(s.setting, '', 1000), preset: Object.hasOwn(PRESETS, s.preset) ? s.preset : 'custom',
-      room: { open: !!r.open, w: num(r.w, 2, 40, base.w), d: num(r.d, 2, 30, base.d), h: num(r.h, 2, 16, base.h),
+      room: { open: !!r.open, shape: goodShape(r.shape), stage: patchOf(r.stage, q => ({ h: num(q.h, 0.1, 3, 0.6) })), seats: patchOf(r.seats, q => ({ rise: num(q.rise, 0, 0.6, 0), full: num(q.full, 0, 1, 0) })), w: num(r.w, 2, 40, base.w), d: num(r.d, 2, 30, base.d), h: num(r.h, 2, 16, base.h),
         walls: mat(r.walls, 'plaster'), floor: mat(r.floor, 'wood'), ceiling: mat(r.ceiling, 'plaster'), furnish: num(r.furnish, 0, 1, 0.5) },
       ear: who(s.ear), tracks, script: lines.length ? { lines, cues } : null,
     };

@@ -1,6 +1,6 @@
 // Spatial audio engine, Stage 1.
-// Places mono voices in a box-shaped room and renders them for headphones,
-// using only the browser's own Web Audio nodes. No dependencies.
+// Places mono voices in a room of any outline and renders them for headphones,
+// using only the browser's own Web Audio nodes. Needs rooms.js beside it, and nothing else.
 //
 //   voice ─┬─ direct path ............ HRTF panner
 //          ├─ 6 first wall bounces ... delay, wall loss, HRTF panner
@@ -9,6 +9,8 @@
 //
 // Units are metres and degrees. x runs right, y runs up the map, z is height.
 // A facing of 0 looks up the map; 90 looks right.
+
+import { clear, geo, route, seatsOf } from './rooms.js';
 
 export const SPEED = 343;
 
@@ -27,6 +29,8 @@ export const MATERIALS = {
   grass:    { name: 'Grass', a: [0.25, 0.65, 0.9] },
 };
 
+// Square metres of soaked-up sound per seat, same bands. Typical figures for lightly padded seats.
+const SEAT_EMPTY = [0.1, 0.18, 0.22], SEAT_TAKEN = [0.3, 0.48, 0.5];
 const AIR = [0.0003, 0.001, 0.006]; // energy lost to air per metre, same bands
 const BASE = 0.5;                   // level of a voice heard from 1 m
 const LONGEST = 8;                  // seconds of reverb kept, faded at the end
@@ -49,22 +53,74 @@ const PATHS = (() => {
 
 /** Room volume, surface, reverberation time per band and tail timing. */
 export function acoustics(room) {
-  const { w, d, h } = room;
-  const V = w * d * h, floor = w * d, walls = 2 * h * (w + d), S = 2 * floor + walls;
+  const { h } = room, { area: floor, around } = geo(room), seats = seatsOf(room).length, full = room.seats?.full || 0;
+  const V = floor * h, walls = h * around, S = 2 * floor + walls;
   if (room.open) return { V, S, rt: [0, 0, 0], start: 0 };
   const rt = [0, 1, 2].map(b => {
     const soft = (room.furnish || 0) * 0.8 * floor * [0.3, 0.55, 0.6][b];
     const A = MATERIALS[room.walls].a[b] * walls + MATERIALS[room.floor].a[b] * floor
-      + MATERIALS[room.ceiling].a[b] * floor + soft;
+      + MATERIALS[room.ceiling].a[b] * floor + soft + seats * (SEAT_EMPTY[b] * (1 - full) + SEAT_TAKEN[b] * full);
     const mean = Math.min(A / S, 0.95);
     return (0.161 * V) / (-S * Math.log(1 - mean) + 4 * AIR[b] * V); // Eyring
   });
   return { V, S, rt, start: (4 * V) / S / SPEED }; // start = mean time between bounces
 }
 
-/** Direction, distance, delay and loss of every path from voice to listener. */
+/** How much sound is lost bending round corners, as energy at 1 kHz and 4 kHz. `extra` is the detour in metres. */
+const bend = extra => [1000, 4000].map(f => 1 / Math.min(400, 1 + (40 * Math.max(0, extra) * f) / SPEED));
+const soft = v => { const u = Math.min(1, Math.max(0, v)); return u * u * (3 - 2 * u); };
+/**
+ * Paths in a room that is not a box. Each wall is a mirror, and a bounce counts only if it lands on the wall
+ * with nothing in the way. Near a wall's end it fades, so bounces come and go without a jump as people move.
+ */
+function shapedPaths({ room, voice, ear, facing }) {
+  const { walls } = geo(room), t = (facing * Math.PI) / 180, cos = Math.cos(t), sin = Math.sin(t), out = [], H = room.h;
+  const W = MATERIALS[room.walls].a, F = MATERIALS[room.floor].a, C = MATERIALS[room.ceiling].a; let d0 = 0;
+  const heights = [{ k: '', z: voice.z, a: [], o: 0 }, { k: 'f', z: -voice.z, a: [F], o: 1, at: 0 }, { k: 'c', z: 2 * H - voice.z, a: [C], o: 1, at: H }, { k: 'fc', z: 2 * H + voice.z, a: [F, C], o: 2 }, { k: 'cf', z: voice.z - 2 * H, a: [C, F], o: 2 }];
+  const add = (id, order, vx, vy, z, losses, weight, lost, pts) => {
+    const vz = z - ear.z, dist = Math.hypot(vx, vy, vz), len = dist || 1; if (!out.length) d0 = dist;
+    let mid = weight * weight * lost[0], high = weight * weight * lost[1]; for (const a of losses) { mid *= 1 - a[1]; high *= 1 - a[2]; }
+    out.push({ id, order, dist, pts, dir: dist ? [(vx * cos - vy * sin) / len, vz / len, -(vx * sin + vy * cos) / len] : [0, 0, -1], gain: (BASE * Math.sqrt(mid)) / Math.max(dist, NEAR), shelf: (mid ? 10 * Math.log10(high / mid) : 0) - 0.05 * dist, delay: Math.max(0, (dist - d0) / SPEED) });
+  };
+  // Straight there, or round the corners if walls are in the way.
+  const way = route(room, ear, voice), legs = way.slice(1).map((p, i) => Math.hypot(p.x - way[i].x, p.y - way[i].y)), flat = legs.reduce((a, b) => a + b, 0), lost = way.length > 2 ? bend(flat - Math.hypot(voice.x - ear.x, voice.y - ear.y)) : [1, 1];
+  const ux = (way[1].x - ear.x) / (legs[0] || 1), uy = (way[1].y - ear.y) / (legs[0] || 1); let gone = 0; const along = way.map((p, i) => { gone += i ? legs[i - 1] : 0; return [p.x, p.y, ear.z + (voice.z - ear.z) * (flat ? gone / flat : 0)]; });
+  for (const h of heights) {
+    let pts = h.o ? null : along; if (h.o === 1 && way.length === 2) { const p = Math.abs(ear.z - h.at), q = Math.abs(voice.z - h.at), u = p / (p + q || 1); pts = [along[0], [ear.x + (voice.x - ear.x) * u, ear.y + (voice.y - ear.y) * u, h.at], along[1]]; }
+    add(`d${h.k}`, h.o, ux * flat, uy * flat, h.z, h.a, 1, lost, pts);
+  }
+  const over = (s, x, y) => (x - s.a[0]) * s.n[0] + (y - s.a[1]) * s.n[1], flip = (s, p) => { const k = 2 * over(s, p.x, p.y); return { x: p.x - k * s.n[0], y: p.y - k * s.n[1] }; };
+  /** Where the line from p to a mirror image meets the wall, and how fully it lands on it. */
+  const land = (s, p, image) => { const a = over(s, p.x, p.y), b = over(s, image.x, image.y); if (a < 1e-6 || b > -1e-6) return null; const u = a / (a - b), x = p.x + (image.x - p.x) * u, y = p.y + (image.y - p.y) * u, k = (x - s.a[0]) * s.t[0] + (y - s.a[1]) * s.t[1], w = soft((Math.min(k, s.len - k) + 0.08) / 0.16); return w > 0.002 ? { x: x + s.n[0] * 1e-4, y: y + s.n[1] * 1e-4, w } : null; };
+  walls.forEach((s, i) => {
+    if (over(s, voice.x, voice.y) < 1e-6) return; const one = flip(s, voice), hit = land(s, ear, one);
+    if (hit && clear(room, ear, hit) && clear(room, hit, voice)) {
+      const p = Math.hypot(hit.x - ear.x, hit.y - ear.y), q = Math.hypot(voice.x - hit.x, voice.y - hit.y), pts = [along[0], [hit.x, hit.y, ear.z + ((voice.z - ear.z) * p) / (p + q || 1)], along.at(-1)];
+      for (const h of heights) if (h.o < 2) add(`${i}${h.k}`, 1 + h.o, one.x - ear.x, one.y - ear.y, h.z, [W, ...h.a], hit.w, [1, 1], h.o ? null : pts);
+    }
+    walls.forEach((s2, j) => { // two walls
+      if (j === i) return; const two = flip(s2, one), h2 = land(s2, ear, two); if (!h2) return; const h1 = land(s, h2, one); if (!h1) return;
+      if (clear(room, ear, h2) && clear(room, h2, h1) && clear(room, h1, voice)) add(`${i},${j}`, 2, two.x - ear.x, two.y - ear.y, voice.z, [W, W], h1.w * h2.w, [1, 1], null);
+    });
+  });
+  out.shaped = true; return out;
+}
+
+/**
+ * How clearly speech carries from a voice to a listener: C50, in decibels. It weighs the sound that arrives
+ * within 50 ms, which helps the words, against the echo after it, which blurs them. Above about 3 is easy to follow.
+ */
+export function clarity(room, voice, ear) {
+  let early = 0, late = 0; const list = paths({ room, voice, ear, facing: 0 }); for (const p of list) if (p.delay <= 0.05) early += p.gain ** 2; else late += p.gain ** 2;
+  const { V, rt, start } = acoustics(room);
+  if (rt[1]) { const k = 13.8 / rt[1], all = ((BASE * Math.exp((-6.9 * list[0].dist) / SPEED / rt[1])) ** 2 * 312 * rt[1]) / V, from = 2 * start, rest = all * Math.exp(-k * Math.max(0.05, from)); late += rest; early += Math.max(0, all * Math.exp(-k * from) - rest); }
+  return Math.min(40, 10 * Math.log10(early / Math.max(late, 1e-9)));
+}
+
+/** Direction, distance, delay and loss of every path from voice to listener. The first is the direct one. */
 export function paths(scene) {
   const { room, voice, ear, facing } = scene;
+  if (room.shape && !room.open) return shapedPaths(scene);
   const size = [room.w, room.d, room.h];
   const src = [voice.x, voice.y, voice.z], me = [ear.x, ear.y, ear.z];
   const t = (facing * Math.PI) / 180, cos = Math.cos(t), sin = Math.sin(t);
@@ -193,8 +249,27 @@ export function createSpace(ctx, destination = ctx.destination, { detail = 'full
     const controls = taps.flatMap(t => [t.g.gain, t.shelf.gain, t.delay.delayTime,
       ...(t.hrtf ? [t.pan.positionX, t.pan.positionY, t.pan.positionZ] : [t.pan.pan])]);
     controls.push(wet.gain);
-    const values = (scene, rt) => {
+    // In a shaped room the bounces come and go. Each keeps its own place among the taps while it lasts, and a
+    // tap is silent while it changes hands. The six strongest get full direction.
+    let slots = null;
+    const hand = (list, wait) => {
+      if (!slots) slots = Array(count).fill(null); const have = new Map(slots.map((s, i) => [s?.id, i])), rest = list.slice(1).filter(p => p.gain > 1e-5), turned = [];
+      const best = (a, b, from) => { const strong = p => { const i = have.get(p.id); return p.gain * (i >= a && i < b ? 1.5 : 1); }, top = from.sort((p, q) => strong(q) - strong(p)).splice(0, b - a), ids = new Set(top.map(p => p.id)), fresh = top.filter(p => { const i = have.get(p.id); return !(i >= a && i < b); }); for (let i = a; i < b; i++) if (!ids.has(slots[i]?.id)) { const p = fresh.shift(), was = slots[i]; if (p) { slots[i] = { id: p.id, wait }; turned.push(i); } else if (was) was.wait = 0; } };
+      best(1, Math.min(7, count), rest); if (count > 7) best(7, count, rest); return turned;
+    };
+    let kept = null; // the last value of every control, for taps whose bounce has gone
+    const shaped = (list, rt, wait = 0) => {
+      const turned = hand(list, wait), by = new Map(list.map(p => [p.id, p])), out = [], last = kept; let n = 0;
+      taps.forEach((t, i) => {
+        const p = i ? by.get(slots[i]?.id) : list[0], size = 3 + (t.hrtf ? 3 : 1), quiet = i && slots[i]?.wait > 0; if (quiet) slots[i].wait--;
+        if (p && !quiet) out.push(p.gain, p.shelf, Math.min(p.delay, 1), ...(t.hrtf ? p.dir : [0.8 * p.dir[0]])); else out.push(0, ...(last ? last.slice(n + 1, n + size) : [0, 0, ...(t.hrtf ? [0, 0, -1] : [0])]));
+        n += size;
+      });
+      out.push(rt ? Math.exp((-6.9 * list[0].dist) / SPEED / rt) : 0); kept = out; out.turned = turned; return out;
+    };
+    const values = (scene, rt, wait) => {
       const list = paths(scene), out = [];
+      if (list.shaped) return shaped(list, rt, wait);
       taps.forEach((t, i) => {
         const p = list[i];
         out.push(p.gain, p.shelf, Math.min(p.delay, 1), ...(t.hrtf ? p.dir : [0.8 * p.dir[0]]));
@@ -205,10 +280,11 @@ export function createSpace(ctx, destination = ctx.destination, { detail = 'full
     return {
       input,
       /** Puts the voice where the scene says. Safe to call many times a second. */
-      place(scene, atOnce = false) { values(scene, acoustics(scene.room).rt[1]).forEach((v, i) => { if (atOnce) controls[i].value = v; else set(controls[i], v); }); },
+      place(scene, atOnce = false) { values(scene, acoustics(scene.room).rt[1], atOnce ? 0 : 4).forEach((v, i) => { if (atOnce) controls[i].value = v; else set(controls[i], v); }); },
       /** For file rendering: scenes at even steps across `seconds`, starting at time 0. */
       automate(scenes, seconds) {
         const rt = acoustics(scenes[0].room).rt[1], rows = scenes.map(s => values(s, rt));
+        const col = taps.reduce((a, t) => [...a, a.at(-1) + 3 + (t.hrtf ? 3 : 1)], [0]); rows.forEach((row, k) => { if (k) for (const i of row.turned || []) rows[k - 1][col[i]] = row[col[i]] = 0; });
         controls.forEach((param, i) => {
           const curve = Float32Array.from(rows, r => r[i]);
           if (curve.length < 2 || curve.every(v => v === curve[0])) param.value = curve[0];
