@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice in a room</title>
+<meta name="claude:search" content="A spatial audio tool for headphones. A person records or uploads a voice, drags it and a listener around a floor plan, chooses the room's size and materials, and hears the voice as if they were there. It exports stereo WAV files and includes a short blind listening test. Also called binaural audio, 3D audio or 8D audio.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#19131d);--ink:light-dark(#231629,#f6eef7);--soft:light-dark(#655a6a,#b9aabd);--line:light-dark(#d9d0dc,#43364a);--field:light-dark(#f5f0f6,#271d2d);--plum:#4a1942;--voice:light-dark(#d93a1c,#ff7a5c);--ear:light-dark(#1f4fd8,#8fb0ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Familjen Grotesk',system-ui,sans-serif;overflow-x:clip}
+h1,h2,p{margin:0}h2{font-size:18px;line-height:1.2}
+button,select,input{font:inherit;color:inherit}
+button,select,.file{min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 14px;cursor:pointer}
+button:hover,.file:hover{border-color:var(--ink)}button:disabled{opacity:.5;cursor:default}
+.main{background:var(--voice);border-color:var(--voice);color:light-dark(#fff,#24100b);font-weight:700}
+:focus-visible{outline:3px solid var(--ear);outline-offset:2px}
+input[type=range]{width:100%;height:28px;accent-color:var(--voice);margin:0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.quiet{color:var(--soft);font-size:14px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:var(--plum);color:#fff;padding:16px max(16px,3vw);display:flex;flex-wrap:wrap;gap:6px 24px;align-items:baseline;justify-content:space-between}
+h1{font-size:clamp(26px,4vw,36px);line-height:1.05}
+header p{color:#ecd9ea}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;max-width:1400px;margin:auto}
+#left{padding:16px max(16px,3vw)}
+#stage{display:block;width:100%;height:clamp(300px,52vh,600px);touch-action:none;user-select:none;-webkit-user-select:none}
+#stage .grab{cursor:grab}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
+#where{font-size:20px;font-weight:700;line-height:1.25}
+.ears{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center;margin:12px 0;font-size:14px}
+.ears i{display:block;height:10px;border-radius:5px;background:var(--field);overflow:hidden}
+.ears b{display:block;height:100%;width:0;background:var(--ear)}
+.seg{display:flex;flex-wrap:wrap;gap:4px;background:var(--field);padding:4px;border-radius:10px}
+.seg button{border-color:transparent;background:transparent}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+</style>
+<header><h1>Voice in a room</h1><p>Put on headphones, press play, then drag the voice.</p></header>
+<main>
+<section id="left" aria-label="Room and playback">
+  <svg id="stage" role="group" aria-label="Floor plan. Use the arrow keys on the voice or the listener to move them."></svg>
+  <p id="where" aria-live="off"></p>
+  <p class="quiet" id="echo"></p>
+  <div class="ears" aria-hidden="true"><span>Left ear</span><i><b id="mL"></b></i><span>Right ear</span><i><b id="mR"></b></i></div>
+  <div class="row">
+    <button class="main" id="play" aria-pressed="false">Play</button>
+    <button id="orbit" aria-pressed="false">Circle around me</button>
+    <div class="seg" role="group" aria-label="Compare versions">
+      <button data-mode="spatial" aria-pressed="true">In the room</button>
+      <button data-mode="pan" aria-pressed="false">Simple panning</button>
+      <button data-mode="dry" aria-pressed="false">Original</button>
+    </div>
+  </div>
+  <p id="msg" role="status" class="quiet" style="min-height:3em;padding-top:10px"></p>
+</section>
+
+<style>
+aside{background:var(--field);padding:16px max(16px,1.5vw) 28px;display:grid;gap:22px;align-content:start}
+aside section{display:grid;gap:10px}
+aside button,aside select,.file{background:var(--bg)}
+aside label{display:grid;gap:2px;font-size:14px}
+aside label span{display:flex;justify-content:space-between;gap:8px}
+aside select{width:100%;font-size:16px}
+.file{display:inline-flex;align-items:center;font-size:16px!important}
+.file input{position:absolute;opacity:0;width:1px;height:1px}.file:focus-within{outline:3px solid var(--ear);outline-offset:2px}
+#rec.on{background:var(--voice);color:light-dark(#fff,#24100b);border-color:var(--voice)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:860px){#stage{height:clamp(260px,82vw,52vh)}main{grid-template-columns:minmax(0,1fr)}aside{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}}
+</style>
+<aside>
+  <section><h2>Voice</h2>
+    <div class="row"><button id="rec">Record</button><label class="file">Upload<input id="file" type="file" accept="audio/*"></label></div>
+    <select id="sample" aria-label="Built-in sounds"><option value="voice">Sample voice (computer-made)</option><option value="knock">Knocking</option><option value="clap">Claps</option><option value="mine" hidden>My recording</option></select>
+    <p class="quiet" id="clip"></p>
+    <p class="quiet">Record close to the mic in a soft, quiet room. Sound stays on this device.</p>
+  </section>
+  <section><h2>Room</h2>
+    <select id="preset" aria-label="Room type"></select>
+    <label><span>Width <output id="wO"></output></span><input id="w" type="range" min="2" max="40" step="0.5"></label>
+    <label><span>Depth <output id="dO"></output></span><input id="d" type="range" min="2" max="30" step="0.5"></label>
+    <label><span>Ceiling height <output id="hO"></output></span><input id="h" type="range" min="2" max="16" step="0.1"></label>
+    <div class="two"><label>Walls<select id="walls"></select></label><label>Floor<select id="floor"></select></label></div>
+    <label>Ceiling<select id="ceiling"></select></label>
+    <label><span>Furniture and people <output id="furnishO"></output></span><input id="furnish" type="range" min="0" max="1" step="0.05"></label>
+  </section>
+  <section><h2>Positions</h2>
+    <label><span>Direction I face <output id="facingO"></output></span><input id="facing" type="range" min="0" max="359" step="1"></label>
+    <label><span>My ear height <output id="earzO"></output></span><input id="earz" type="range" min="0.2" max="2.2" step="0.05"></label>
+    <label><span>Voice height <output id="voicezO"></output></span><input id="voicez" type="range" min="0.1" max="6" step="0.05"></label>
+    <label><span>Volume <output id="volO"></output></span><input id="vol" type="range" min="0" max="3" step="0.05"></label>
+  </section>
+  <section><h2>Take it further</h2>
+    <button id="save">Export stereo WAV</button>
+    <button id="testBtn">Take the blind listening test</button>
+    <button id="reset">Reset everything</button>
+  </section>
+</aside>
+</main>
+
+<style>
+dialog{border:0;border-radius:14px;padding:24px;width:min(560px,calc(100vw - 32px));background:var(--bg);color:var(--ink)}
+dialog::backdrop{background:#1a0b18cc}
+#tBody{display:grid;gap:14px;margin-block:14px;min-height:190px;align-content:start}
+#tBody .q{font-size:22px;font-weight:700;line-height:1.2}
+#tBody dl{margin:0;display:grid;grid-template-columns:1fr auto;gap:6px 16px}#tBody dd{margin:0;font-weight:700}
+</style>
+<dialog id="test" aria-labelledby="tH"><h2 id="tH">Blind listening test</h2><div id="tBody"></div><button id="tClose">Close</button></dialog>
+<script type="module" src="listen.js"></script>
+</body>
+</html>
