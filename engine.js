@@ -104,6 +104,9 @@ export function bearing(scene) {
   return ((((a + 180) % 360) + 360) % 360) - 180;
 }
 
+/** Repeatable noise, so a room sounds the same every time it is built. */
+export function noise(seed = 1) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
 /** The late reverb as two channels of shaped noise with physically set level and decay. */
 export function tail(room, rate, random = Math.random) {
   const { V, rt, start } = acoustics(room);
@@ -148,14 +151,13 @@ export function createSpace(ctx, destination = ctx.destination, { detail = 'full
   const gain = (value, to) => { const g = ctx.createGain(); g.gain.value = value; if (to) g.connect(to); return g; };
   const steady = param => { try { param.automationRate = 'k-rate'; } catch { /* fixed in some browsers */ } return param; };
   const hall = gain(1); // every voice feeds one shared reverb
-  const count = detail === 'light' ? 7 : PATHS.length;
   let conv = null, roomKey = '';
 
   function room(next) {
     const key = JSON.stringify(next);
     if (key === roomKey) return;
     roomKey = key;
-    const [l, r] = tail(next, ctx.sampleRate);
+    const [l, r] = tail(next, ctx.sampleRate, noise());
     const buffer = ctx.createBuffer(2, l.length, ctx.sampleRate);
     buffer.copyToChannel(l, 0); buffer.copyToChannel(r, 1);
     const node = ctx.createConvolver();
@@ -170,14 +172,15 @@ export function createSpace(ctx, destination = ctx.destination, { detail = 'full
     conv = { node, fade };
   }
 
-  function voice() {
+  function voice({ detail: mine = detail } = {}) {
+    const count = mine === 'light' ? 7 : PATHS.length;
     const input = ctx.createGain(), wet = gain(1, hall), body = gain(1, destination);
     input.connect(wet);
     const taps = PATHS.slice(0, count).map(path => {
       const delay = ctx.createDelay(1), shelf = ctx.createBiquadFilter(), g = ctx.createGain();
       shelf.type = 'highshelf'; shelf.frequency.value = 3000; g.gain.value = 0;
       steady(shelf.gain); steady(delay.delayTime);
-      const hrtf = path.order === 0 || (path.order === 1 && detail === 'full');
+      const hrtf = path.order === 0 || (path.order === 1 && mine === 'full');
       const pan = hrtf ? ctx.createPanner() : ctx.createStereoPanner();
       if (hrtf) {
         pan.panningModel = 'HRTF'; pan.rolloffFactor = 0; // distance is handled by our own gain
@@ -202,7 +205,7 @@ export function createSpace(ctx, destination = ctx.destination, { detail = 'full
     return {
       input,
       /** Puts the voice where the scene says. Safe to call many times a second. */
-      place(scene) { values(scene, acoustics(scene.room).rt[1]).forEach((v, i) => set(controls[i], v)); },
+      place(scene, atOnce = false) { values(scene, acoustics(scene.room).rt[1]).forEach((v, i) => { if (atOnce) controls[i].value = v; else set(controls[i], v); }); },
       /** For file rendering: scenes at even steps across `seconds`, starting at time 0. */
       automate(scenes, seconds) {
         const rt = acoustics(scenes[0].room).rt[1], rows = scenes.map(s => values(s, rt));
