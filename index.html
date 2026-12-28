@@ -40,7 +40,7 @@ header .gap{flex:1}
 #map{padding:10px 16px 6px;display:grid;grid-template-rows:minmax(0,1fr) auto}
 #stage{display:block;width:100%;height:100%;min-height:240px;touch-action:none;user-select:none;-webkit-user-select:none}
 #stage .grab{cursor:grab}#stage.draw{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
-#where{font-weight:700}
+#where{font-weight:700}#cue{font-size:17px;max-height:3em;overflow:hidden}#cue:empty{display:none}
 #msg{min-height:1.5em}
 </style>
 <header>
@@ -48,13 +48,13 @@ header .gap{flex:1}
   <input id="name" type="text" maxlength="80" aria-label="Scene name" autocomplete="off">
   <span class="gap"></span>
   <button id="undo">Undo</button><button id="redo">Redo</button>
-  <button id="new">New</button><label class="file">Open<input id="open" type="file" accept=".json,application/json"></label><button id="saveP">Save project</button>
+  <button id="script">Script</button><button id="new">New</button><label class="file">Open<input id="open" type="file" accept=".json,application/json"></label><button id="saveP">Save project</button>
   <button id="export" class="main">Export audio</button>
 </header>
 <div id="work">
 <section id="map" aria-label="Room">
   <svg id="stage" role="group" aria-label="Floor plan. Select a voice or yourself, then use the arrow keys to move."></svg>
-  <div><p id="where"></p><p id="msg" role="status" class="quiet"></p></div>
+  <div><p id="cue"></p><p id="where"></p><p id="msg" role="status" class="quiet"></p></div>
 </section>
 <style>
 #side{background:var(--field);padding:12px 16px 20px;overflow-y:auto}
@@ -63,7 +63,7 @@ header .gap{flex:1}
 #side label.f{display:grid;gap:2px;font-size:14px}#side label.f span{display:flex;justify-content:space-between;gap:8px}#side label.c{display:flex;gap:8px;align-items:center;font-size:15px}
 #side select,#side input[type=text]{width:100%;font-size:16px}
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-#level{height:12px;border-radius:6px;background:var(--bg);overflow:hidden}#level b{display:block;height:100%;width:0;background:var(--ear)}#level.hot b{background:var(--hot)}
+.lvl{height:12px;border-radius:6px;background:var(--bg);overflow:hidden}.lvl b{display:block;height:100%;width:0;background:var(--ear)}.lvl.hot b{background:var(--hot)}
 #warn{margin:0;padding:10px 12px 10px 28px;background:light-dark(#ffe3d9,#4a2318);border-radius:8px;font-size:15px}
 #colors{display:flex;gap:6px;flex-wrap:wrap}#colors button{width:32px;min-height:32px;padding:0;border-radius:50%;border:3px solid var(--field)}#colors button[aria-pressed=true]{outline:3px solid var(--ink)}
 #goals{list-style:none;padding:0;margin:0;display:grid;gap:4px}#goals li::before{content:'○ '}#goals li.done::before{content:'● ';color:var(--hot)}
@@ -74,7 +74,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 
   <section data-panel="voice">
     <button id="rec" class="main">Record this voice</button>
-    <div id="level" aria-hidden="true" hidden><b></b></div>
+    <div id="level" class="lvl" aria-hidden="true" hidden><b></b></div>
     <label class="c"><input type="checkbox" id="overdub">Play the scene while I record (use headphones)</label>
     <ul id="warn" hidden></ul>
     <div class="row"><label class="file">Upload audio<input id="file" type="file" accept="audio/*" multiple></label>
@@ -156,6 +156,44 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
   <div id="tl"><div id="in"><div id="rows"></div><div id="ph"></div></div></div>
   <button id="addT">Add a voice</button>
 </section>
+<style>
+dialog{border:0;padding:0;border-radius:14px;width:min(1080px,calc(100vw - 24px));height:min(760px,calc(100dvh - 24px));max-width:none;max-height:none;background:var(--bg);color:var(--ink);overflow:hidden}
+dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#1a0b18d9}
+#scTop{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px;background:var(--plum);color:#fff}#scTop h2{font-size:20px;margin-right:auto}#scTop button{background:transparent;color:#fff;border-color:#8d5f85}#scTop select{background:var(--plum);color:#fff;border-color:#8d5f85;max-width:190px}
+#scPaste{padding:16px;display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;gap:12px;flex:1;min-height:0}
+#scText{width:100%;min-height:160px;resize:none;font:16px/1.5 'Familjen Grotesk',system-ui,sans-serif;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:12px}
+#sc label.c{display:flex;gap:8px;align-items:center}#scFound{margin-top:8px;font-weight:700;max-height:6em;overflow-y:auto}
+#scRead{flex:1;min-height:0;display:grid;grid-template-columns:300px minmax(0,1fr)}
+#scList{list-style:none;margin:0;padding:8px;overflow-y:auto;background:var(--field)}
+#scList button{width:100%;min-height:40px;border:0;background:none;display:grid;grid-template-columns:12px minmax(0,1fr);gap:10px;align-items:center;text-align:left;padding:4px 8px;font-size:14px}#scList span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#scList b{width:12px;height:12px;border-radius:50%;opacity:.3}#scList .done b{opacity:1}#scList [aria-current]{background:var(--ink);color:var(--bg)}
+#scMain{display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0}
+#scWords{overflow-y:auto;padding:20px 24px;display:grid;gap:12px;align-content:safe center}
+#scName{font-weight:700;font-size:18px;display:flex;align-items:center;gap:8px}#scName::before{content:'';width:16px;height:16px;border-radius:50%;background:var(--c)}
+#scNote{font-size:17px;color:var(--soft)}#scNote:empty,#scPrev:empty,#scAfter:empty{display:none}
+#scLine{font-size:clamp(26px,3.6vw,42px);line-height:1.25;font-weight:500;text-wrap:pretty}#scLine.long{font-size:clamp(20px,2.4vw,28px);line-height:1.4}
+#scPrev,#scAfter{color:var(--soft);font-size:15px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#scBar{padding:12px 24px 16px;border-top:1px solid var(--line);display:grid;gap:10px}#scLevel{background:var(--field)}#scRec{min-width:130px;min-height:48px}
+@media(max-width:760px){#scRead{grid-template-columns:minmax(0,1fr)}#scList{display:none}#scWords{padding:16px}#scBar{padding:12px 16px}}
+</style>
+<dialog id="sc" aria-labelledby="scH">
+  <div id="scTop"><h2 id="scH">Script</h2><span id="scCount"></span><select id="scWho" aria-label="Whose lines to record"></select><button id="scNew">New script</button><button id="scClose">Close</button></div>
+  <section id="scPaste">
+    <p>Paste a play, a dialogue or a page of a story. Put a name before each speech, such as <b>Ada: Hello</b>. Anything in brackets becomes a note for the actor.</p>
+    <textarea id="scText" aria-label="Script text" spellcheck="false"></textarea>
+    <div><label class="c"><input type="checkbox" id="scNarr" checked>Give text without a name to a narrator</label><p id="scFound" role="status"></p></div>
+    <div class="row"><button id="scMake" class="main">Create the voices</button><button id="scSample">Use a sample</button><button id="scBack">Back to my lines</button><span class="quiet">This starts a new scene. Undo brings the current one back.</span></div>
+  </section>
+  <section id="scRead" hidden>
+    <ol id="scList" aria-label="All lines"></ol>
+    <div id="scMain">
+      <div id="scWords"><p id="scPrev"></p><p id="scName"></p><p id="scNote"></p><p id="scLine"></p><p id="scAfter"></p></div>
+      <div id="scBar"><div id="scLevel" class="lvl" aria-hidden="true" hidden><b></b></div>
+        <div class="row"><button id="scRec" class="main">Record</button><button id="scHear">Hear this take</button><button id="scBackL">Previous</button><button id="scNextL">Next</button><label class="c quiet"><input type="checkbox" id="scAuto" checked>Move on after a good take</label></div>
+        <p id="scMsg" role="status" class="quiet" style="min-height:1.4em"></p></div>
+    </div>
+  </section>
+</dialog>
 <script type="module" src="app.js"></script>
 </body>
 </html>

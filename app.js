@@ -5,7 +5,7 @@ import { zip } from './zip.js';
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const say = t => { $('msg').textContent = t; };
+const say = t => { $('msg').textContent = $('scMsg').textContent = t; };
 const COLORS = ['#c22f13', '#1f7a4d', '#7b3fb5', '#a35a00', '#0b7285', '#b0246b', '#4d5a10', '#5c4a42'];
 const FLOOR = { plaster: '#e3dccf', brick: '#d08a70', concrete: '#b4b8ba', tile: '#a8d4dc', glass: '#c5e6ea', wood: '#d9a066', carpet: '#c39abb', curtain: '#b98292', acoustic: '#a19da8', grass: '#9cc574' };
 const DARK = '#231629', BLUE = '#1b45c2';
@@ -23,7 +23,7 @@ const selTrack = () => track(sel.who) || P.tracks[0];
 function commit(note) {
   const now = JSON.stringify(P);
   if (now === last) return;
-  if (last) { history.push(last); if (history.length > 200) history.shift(); }
+  if (last) { history.push(last); while (history.length > 200 || (history.length > 1 && history.length * last.length > 3e7)) history.shift(); }
   last = now; future = []; autosave();
   if (note) say(note);
   refresh(true);
@@ -59,6 +59,7 @@ function addSound(name, x, id = M.uid(), keep = true) {
 }
 
 // ---------- Playback ----------
+let stopAt = null;                   // plays one take, then stops
 let ctx, out, space, spaceDetail, strips = new Map(), nodes = [], t0 = 0, playing = false, recording = null;
 const held = {};                     // things being dragged right now, overriding their movement
 const pose = (id, t) => { const w = whoOf(id), p = held[id] || M.poseAt(w, t), r = P.room; return { x: clamp(p.x, 0.2, r.w - 0.2), y: clamp(p.y, 0.2, r.d - 0.2), z: clamp(w.z, 0.1, r.open ? 6 : r.h - 0.1), f: p.f }; };
@@ -103,17 +104,18 @@ function startClip(c, clip, to, from, at) {
   return s;
 }
 function silence() { nodes.forEach(n => { try { n.stop(); } catch { /* ended */ } n.disconnect(); }); nodes = []; }
-function begin(from) {
+function begin(from, until = null) {
+  stopAt = until;
   audio(); silence(); t0 = ctx.currentTime + 0.05 - from; playing = true; pos = from; place();
   for (const t of P.tracks) for (const c of t.clips) { const n = startClip(ctx, c, strips.get(t.id).g, from, x => x + t0); if (n) nodes.push(n); }
   showPlay();
 }
 function halt(where = now()) { if (playing) pos = where; playing = false; silence(); if (recMove) setRecMove(false); showPlay(); refresh(); }
-function reschedule() { if (playing) begin(now()); }
+function reschedule() { if (playing) begin(now(), stopAt); }
 function toggle() { if (recording) return stopRecording(); if (playing) halt(); else begin(pos >= M.projectEnd(P) - 0.05 ? 0 : pos); }
 function seek(t) { pos = Math.max(0, t); if (playing) begin(pos); else { place(); frameUi(); } }
 function showPlay() { $('play').textContent = playing ? 'Pause' : 'Play'; }
-setInterval(() => { if (!playing && !recording) return; place(); const t = now(); if (playing && !recMove && t > M.projectEnd(P) + 0.3) halt(0); }, 25);
+setInterval(() => { if (!playing && !recording) return; place(); const t = now(); if (playing && stopAt !== null && t > stopAt) halt(); else if (playing && !recMove && t > M.projectEnd(P) + 0.3) halt(0); }, 25);
 
 // ---------- Movement ----------
 let recMove = false, drawing = false, take = null;
@@ -321,45 +323,52 @@ function drop1(name, x, t, start, exact, check = true) {
 }
 function warn(list) { $('warn').hidden = !list.length; $('warn').innerHTML = list.map(p => `<li>${M.ADVICE[p]}</li>`).join(''); }
 
-async function startRecording() {
+function recordingUi(on) {
+  for (const id of ['level', 'scLevel']) $(id).hidden = !on;
+  $('rec').textContent = on ? 'Stop recording' : 'Record this voice'; $('rec').classList.toggle('on', on);
+  $('scRec').textContent = on ? 'Stop' : 'Record'; $('scRec').classList.toggle('on', on);
+}
+/** `line` is a script line to record; leave it out for a free take on the selected voice. */
+async function startRecording(line = null) {
   if (!navigator.mediaDevices?.getUserMedia) return say('This browser cannot record here. Upload a recording instead.');
-  const t = selTrack() || addTrack(); let stream;
+  const t = line ? track(line.track) : selTrack() || addTrack(); let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
   catch (e) { return say(e.name === 'NotFoundError' ? 'No microphone was found. Connect one, or upload a recording.' : 'The microphone is not available. If you just allowed it, press Record again. Otherwise open this page in a web browser, or upload a recording.'); }
   if (playing) halt(); audio(); warn([]);
   try { if (!startRecording.ready) { await ctx.audioWorklet.addModule('capture.js'); startRecording.ready = true; } }
-  catch { return recordSimply(t, stream); }
+  catch { return recordSimply(t, stream, line); }
   const mic = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx, 'capture'), mute = ctx.createGain(); mute.gain.value = 0;
-  recording = { track: t.id, stream, mic, node, parts: [], first: null, from: pos, over: $('overdub').checked };
+  recording = { track: t.id, stream, mic, node, parts: [], first: null, from: pos, over: !line && $('overdub').checked, line: line?.id };
   if (recording.over) { begin(pos); } else t0 = ctx.currentTime - pos;
   const my = recording; let hot = 0;
   node.port.onmessage = ({ data }) => {
     if (recording !== my) return; my.first ??= data.t; my.parts.push(data.x);
     let p = 0; for (const v of data.x) p = Math.max(p, Math.abs(v)); my.level = Math.max(p, (my.level || 0) * 0.97); if (p > 0.985) hot = ctx.currentTime;
-    if (my.parts.length % 8 === 0) { $('level').firstElementChild.style.width = `${clamp((20 * Math.log10(my.level + 1e-5) + 54) * 1.9, 0, 100)}%`; $('level').classList.toggle('hot', ctx.currentTime - hot < 0.6 && hot > 0); }
+    if (my.parts.length % 8 === 0) { for (const id of ['level', 'scLevel']) { $(id).firstElementChild.style.width = `${clamp((20 * Math.log10(my.level + 1e-5) + 54) * 1.9, 0, 100)}%`; $(id).classList.toggle('hot', ctx.currentTime - hot < 0.6 && hot > 0); } }
     if (my.parts.length * 128 > ctx.sampleRate * 600) stopRecording();
   };
   mic.connect(node); node.connect(mute); mute.connect(ctx.destination); syncAudio(false);
-  $('level').hidden = false; $('rec').textContent = 'Stop recording'; $('rec').classList.add('on'); say(`Recording ${t.name}. The bar turns red if you are too loud.`);
+  recordingUi(true); say(`Recording ${t.name}. The bar turns red if you are too loud.`);
 }
 /** Fallback where the audio-thread recorder is blocked: slightly compressed, and timing is less exact. */
-function recordSimply(t, stream) {
+function recordSimply(t, stream, line) {
   let rec; try { rec = new MediaRecorder(stream, { audioBitsPerSecond: 192000 }); } catch { stream.getTracks().forEach(k => k.stop()); return say('Recording could not start in this browser. Upload a recording instead.'); }
   const blobs = []; rec.ondataavailable = e => blobs.push(e.data);
-  recording = { track: t.id, stream, from: pos, over: $('overdub').checked };
+  recording = { track: t.id, stream, from: pos, over: !line && $('overdub').checked, line: line?.id };
   if (recording.over) begin(pos); else t0 = ctx.currentTime - pos;
   recording.first = ctx.currentTime; rec.start(); syncAudio(false);
   recording.end = () => new Promise(ok => { rec.onstop = () => ok(new Blob(blobs, { type: rec.mimeType })); rec.stop(); });
-  $('rec').textContent = 'Stop recording'; $('rec').classList.add('on'); say(`Recording ${t.name}.`);
+  recordingUi(true); say(`Recording ${t.name}.`);
 }
 async function stopRecording() {
   const r = recording; if (!r) return; const lag = r.over ? ctx.outputLatency || ctx.baseLatency || 0 : 0, start = (r.first ?? t0) - t0 - lag;
   recording = null; if (playing) halt(r.from); const blob = r.end && await r.end(); r.stream.getTracks().forEach(t => t.stop()); if (r.node) { r.mic.disconnect(); r.node.disconnect(); r.node.port.onmessage = null; }
-  $('level').hidden = true; $('rec').textContent = 'Record this voice'; $('rec').classList.remove('on');
+  recordingUi(false);
   let x;
   if (blob) { try { x = await decode(blob); } catch { return say('That recording could not be read. Try again.'); } }
   else { x = new Float32Array(r.parts.reduce((s, p) => s + p.length, 0)); let o = 0; for (const p of r.parts) { x.set(p, o); o += p.length; } x = x.length ? await resample(x, ctx.sampleRate) : x; }
   if (!x.length) return say('Nothing was recorded. Try again.');
+  if (r.line) return keepLine(r.line, x);
   const t = track(r.track); if (!t) return; const take2 = t.clips.length + 1;
   const c = drop1(`${t.name}, take ${take2}`, x, t, r.over ? start : r.from, r.over);
   if (c) { pos = r.over ? r.from : M.clipEnd(c); commit(`Recorded ${M.clipLength(c).toFixed(1)} seconds.`); }
@@ -409,7 +418,7 @@ $('name').onchange = e => { P.name = e.target.value.trim() || 'Untitled scene'; 
 $('colors').innerHTML = COLORS.map((c, i) => `<button data-c="${i}" style="background:${c}" aria-label="Colour ${i + 1}"></button>`).join('');
 $('colors').onclick = e => { const c = e.target.dataset.c; if (c) { selTrack().color = +c; commit(); } };
 $('cTrack').onchange = e => { const [t, c] = clipOf(sel.clip); t.clips = t.clips.filter(x => x !== c); track(e.target.value).clips.push(c); sel.who = e.target.value; commit(); reschedule(); };
-$('tDel').onclick = () => { const t = selTrack(); P.tracks = P.tracks.filter(x => x !== t); sel = { who: P.tracks[0]?.id || 'ear', clip: null, key: null }; showTab(P.tracks.length ? 'voice' : 'ear'); commit(`${t.name} removed. Undo brings it back.`); reschedule(); };
+$('tDel').onclick = () => { const t = selTrack(); P.tracks = P.tracks.filter(x => x !== t); if (P.script) { P.script.lines = P.script.lines.filter(l => l.track !== t.id); if (!P.script.lines.length) P.script = null; } sel = { who: P.tracks[0]?.id || 'ear', clip: null, key: null }; showTab(P.tracks.length ? 'voice' : 'ear'); commit(`${t.name} removed. Undo brings it back.`); reschedule(); };
 function showTab(t) { tab = t; document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t)); document.querySelectorAll('[data-panel]').forEach(p => { p.hidden = p.dataset.panel !== t; }); }
 $('tabs').onclick = e => { const t = e.target.dataset.tab; if (!t) return; showTab(t); if (t === 'ear' && sel.who !== 'ear') { sel = { who: 'ear', clip: null, key: null }; refresh(true); } else if (t === 'voice' && sel.who === 'ear' && P.tracks[0]) { sel.who = P.tracks[0].id; refresh(true); } };
 
@@ -427,11 +436,14 @@ function refresh(full = false) {
   const rt = acoustics(P.room).rt[1]; $('echo').textContent = P.room.open ? 'No walls, so only the ground reflects sound.' : `Sound in this room takes ${rt.toFixed(rt < 1 ? 2 : 1)} seconds to die away.`;
   $('undo').disabled = !history.length; $('redo').disabled = !future.length;
   $('split').disabled = $('dup').disabled = false; $('dup').disabled = !c; $('del').disabled = !c && !sel.key; $('clearM').disabled = !whoOf(sel.who)?.keys.length;
-  if (full) { rows(); syncAudio(false); goals(); }
+  if (full) { rows(); syncAudio(false); goals(); findCues(); }
   draw(); frameUi();
 }
-let shown = -1;
+let shown = -1, cues = [];
+function findCues() { const all = new Map(P.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); cues = P.script ? P.script.lines.filter(l => all.has(l.clip)).map(l => [l, all.get(l.clip)]) : []; }
 function frameUi() {
+  const cue = cues.find(([, c]) => now() >= c.start - 0.2 && now() < M.clipEnd(c));
+  $('cue').textContent = cue ? `${track(cue[0].track)?.name}: ${cue[0].text}${cue[0].note ? ` [${cue[0].note}]` : ''}` : '';
   const t = now(), h = headW(), x = h + t * pps, tl = $('tl');
   $('ph').style.transform = `translateX(${x}px)`; const e = M.projectEnd(P), f = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`; $('time').textContent = `${f(t)} / ${f(e)}`;
   if (playing && Math.abs(t - shown) > 0.03 && (x > tl.scrollLeft + tl.clientWidth - 30 || x < tl.scrollLeft + h)) tl.scrollLeft = x - h - 40;
@@ -447,6 +459,7 @@ $('clearM').onclick = () => { const w = whoOf(sel.who), p = M.poseAt(w, now()); 
 $('split').onclick = splitHere; $('dup').onclick = duplicate; $('del').onclick = remove; $('undo').onclick = () => { undo(); reschedule(); syncAudio(); }; $('redo').onclick = () => { redo(); reschedule(); syncAudio(); };
 $('addT').onclick = addTrack; $('zoom').value = pps; $('zoom').oninput = e => { pps = +e.target.value; rows(); frameUi(); };
 addEventListener('keydown', e => {
+  if ($('sc').open) return scriptKeys(e);
   if (e.target.matches('input[type=text],select')) return; const cmd = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (cmd && k === 'z') { e.preventDefault(); $(e.shiftKey ? 'redo' : 'undo').click(); } else if (cmd && k === 'y') { e.preventDefault(); $('redo').click(); } else if (cmd) return;
   else if (k === ' ' && !e.target.matches('button:not(.ky),input[type=checkbox]')) { e.preventDefault(); toggle(); } else if (k === 's') splitHere(); else if (k === 'delete' || k === 'backspace') { e.preventDefault(); remove(); }
@@ -497,6 +510,88 @@ $('open').onchange = async e => {
 };
 function blank(note) { if (playing) halt(0); P = M.newProject(); pos = 0; sel = { who: P.tracks[0].id, clip: null, key: null }; showTab('voice'); warn([]); commit(note); syncAudio(); }
 $('new').onclick = () => blank('New scene. Undo brings the last one back.');
+
+// ---------- Script ----------
+let at1 = 0, only = '', parsed = null;
+const SAMPLE = `[A quiet living room, late evening. There is a knock.]
+
+ADA: You're early. I said eight o'clock.
+BEN: (from the door) I know. I couldn't sleep. Mind if I look around?
+ADA: Be my guest. Just don't touch the piano.
+
+[Ben walks behind the listener.]
+
+BEN: This piano? The one right behind whoever is listening?
+ADA: (whispering) They can hear you.
+BEN: Good.`;
+const mineToo = l => !only || l.track === only;
+const step = (from, by) => { for (let i = from + by; i >= 0 && i < P.script.lines.length; i += by) if (mineToo(P.script.lines[i])) return i; return -1; };
+function openScript() { if (recording) return; if (playing) halt(); $('scMsg').textContent = ''; showScript(!P.script); $('sc').showModal(); if (P.script) { list(); go(clamp(at1, 0, P.script.lines.length - 1)); } else preview(); }
+function showScript(paste) { $('scPaste').hidden = !paste; $('scRead').hidden = $('scNew').hidden = $('scWho').hidden = $('scCount').hidden = paste; $('scBack').hidden = !paste || !P.script; }
+function preview() {
+  parsed = M.parseScript($('scText').value, { narrator: $('scNarr').checked });
+  const n = parsed.lines.length, c = parsed.cast.length, fits = c <= M.MAX_TRACKS && n <= 5000;
+  $('scFound').textContent = !n ? 'Paste a script to see who speaks in it.'
+    : !fits ? `This has ${c} characters and ${n} lines. A scene can hold ${M.MAX_TRACKS} characters and 5000 lines, so paste a shorter part.`
+      : `${n} ${n === 1 ? 'line' : 'lines'} for ${c} ${c === 1 ? 'voice' : 'voices'}: ${parsed.cast.join(', ')}`;
+  $('scMake').disabled = !n || !fits;
+}
+function list() {
+  $('scWho').innerHTML = `<option value="">Everyone</option>${P.tracks.filter(t => P.script.lines.some(l => l.track === t.id)).map(t => `<option value="${t.id}">${esc(t.name)} only</option>`).join('')}`;
+  if (!track(only)) only = '';
+  $('scWho').value = only;
+  $('scList').innerHTML = P.script.lines.map((l, i) => (mineToo(l) ? `<li><button data-line="${i}"><b style="background:${COLORS[track(l.track).color]}"></b><span>${esc(track(l.track).name)}: ${esc(l.text.slice(0, 90))}</span></button></li>` : '')).join('');
+}
+function go(i) {
+  if (i < 0 || !P.script) return;
+  at1 = i;
+  const all = P.script.lines, l = all[i], t = track(l.track), mine = all.filter(mineToo), lineOf = x => (x ? `${track(x.track).name}: ${x.text}` : '');
+  $('scPrev').textContent = lineOf(all[i - 1]); $('scAfter').textContent = lineOf(all[i + 1]);
+  $('scName').textContent = t.name; $('scName').style.setProperty('--c', COLORS[t.color]);
+  $('scNote').textContent = l.note; $('scLine').textContent = l.text; $('scLine').classList.toggle('long', l.text.length > 220);
+  const have = new Set(P.tracks.flatMap(k => k.clips.map(c => c.id))), done = x => have.has(x.clip);
+  $('scCount').textContent = `${mine.filter(done).length} of ${mine.length} recorded`; $('scHear').disabled = !done(l);
+  document.querySelectorAll('[data-line]').forEach(b => {
+    const n = +b.dataset.line; b.classList.toggle('done', done(all[n])); b.setAttribute('aria-description', done(all[n]) ? 'Recorded' : 'Not recorded');
+    if (n === i) { b.setAttribute('aria-current', 'true'); b.scrollIntoView({ block: 'nearest' }); } else b.removeAttribute('aria-current');
+  });
+  $('scBackL').disabled = step(i, -1) < 0; $('scNextL').disabled = step(i, 1) < 0;
+}
+function keepLine(id, x) {
+  const i = P.script ? P.script.lines.findIndex(l => l.id === id) : -1; if (i < 0) return;
+  const a = M.analyse(x), l = P.script.lines[i]; if (a.problems.includes('silent')) { say(M.ADVICE.silent); return; }
+  const k = Math.min(0.95 / a.peak, 10 ** ((-18 - a.speech) / 20)); // even loudness from line to line
+  for (let j = 0; j < x.length; j++) x[j] *= k;
+  const c = { id: M.uid(), sound: addSound(l.text.slice(0, 40), x), start: 0, in: a.from, out: Math.max(a.from + 0.05, a.to), gain: 1, fadeIn: 0.01, fadeOut: 0.03 };
+  M.placeLine(P, i, c); commit();
+  const next = step(i, 1), bad = a.problems.map(p => M.ADVICE[p]).join(' '), all = P.script.lines.filter(mineToo).every(q => M.lineDone(P, q));
+  go(!bad && $('scAuto').checked && next >= 0 ? next : i);
+  say(bad ? `Kept, but listen back. ${bad}` : all ? 'Every line here is recorded. Close this to place and move the voices.' : `Line kept, ${M.clipLength(c).toFixed(1)} seconds.`);
+}
+function scriptKeys(e) {
+  if ($('scRead').hidden || e.target.matches('textarea,select,input') || e.ctrlKey || e.metaKey) return;
+  if (e.key === ' ') { e.preventDefault(); if (!e.repeat) $('scRec').click(); return; }
+  const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (by) { e.preventDefault(); if (!recording) go(step(at1, by)); }
+}
+// Space records whichever button has focus, so stop it from also pressing that button.
+addEventListener('keyup', e => { if (e.key === ' ' && $('sc').open && !$('scRead').hidden && e.target.matches('button')) e.preventDefault(); });
+$('script').onclick = openScript; $('scText').oninput = $('scNarr').onchange = preview;
+$('scSample').onclick = () => { $('scText').value = SAMPLE; preview(); };
+$('scMake').onclick = () => {
+  if (playing) halt(0);
+  P = M.sceneFromScript(parsed); pos = 0; at1 = 0; only = ''; sel = { who: P.tracks[0].id, clip: null, key: null };
+  commit(); syncAudio(); showScript(false); list(); go(0); $('scRec').focus(); say('Press Record, read the line aloud, then press Stop.');
+};
+$('scNew').onclick = () => { if (recording) return; showScript(true); preview(); }; $('scBack').onclick = () => { showScript(false); go(at1); };
+$('scWho').onchange = e => { only = e.target.value; list(); go(mineToo(P.script.lines[at1]) ? at1 : step(-1, 1)); };
+$('scList').onclick = e => { const b = e.target.closest('[data-line]'); if (b && !recording) go(+b.dataset.line); };
+$('scBackL').onclick = () => { if (!recording) go(step(at1, -1)); }; $('scNextL').onclick = () => { if (!recording) go(step(at1, 1)); };
+$('scHear').onclick = () => { if (recording) return; if (playing) return halt(); const c = clipOf(P.script.lines[at1].clip)[1]; if (c) begin(c.start, M.clipEnd(c) + 0.8); };
+$('scRec').onclick = () => { if (recording) stopRecording(); else if (P.script) startRecording(P.script.lines[at1]); };
+$('scClose').onclick = () => $('sc').close();
+$('sc').addEventListener('close', () => { if (recording) stopRecording(); if (playing) halt(); refresh(true); });
+$('sc').addEventListener('cancel', e => { if (recording) { e.preventDefault(); stopRecording(); } });
 
 // ---------- First scene challenge ----------
 let clockFrom = 0; const GOALS = [['Two voices with something to say', () => P.tracks.filter(t => t.clips.length).length >= 2], ['The voices in different places', () => { const v = P.tracks.filter(t => t.clips.length).map(t => pose(t.id, 0)); return v.length >= 2 && Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y) > 1; }], ['Something that moves', () => [P.ear, ...P.tracks].some(w => w.keys.length > 1)], ['The finished scene exported', () => exported]];

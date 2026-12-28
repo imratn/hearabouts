@@ -15,6 +15,24 @@ Open http://localhost:8000. Opening `index.html` directly will not work, because
 - `index.html` is the studio.
 - `listen.html` is the single-voice page with the blind listening test.
 
+## Record from a script
+
+Choose **Script** and paste a play, a dialogue or a page of a story. Each character becomes a voice, and each line appears in large text to be read aloud. Takes go onto the timeline in script order, even when recorded out of order.
+
+These layouts are understood:
+
+```text
+ADA: You're early. (looks up)        name, colon, speech
+ADA. You're early.                   capitals, full stop, speech
+
+ADA.                                 name on its own line,
+You're early.                        as Project Gutenberg prints plays
+
+[Ben walks to the piano.]            directions become notes
+```
+
+Text without a name goes to a narrator, unless you turn that off. Check that you have the right to record a text before you publish it.
+
 ## Test it
 
 ```sh
@@ -41,6 +59,7 @@ node --test tests/*.test.mjs
 | S | Split at the playhead |
 | Delete | Delete the selected clip or movement point |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
+| Space, arrow keys in a script | Record or stop, next or previous line |
 | Arrow keys | Move the focused voice, listener or clip. Hold Shift for bigger steps |
 
 ## Use the engine elsewhere
@@ -64,6 +83,7 @@ A project is one JSON file. Positions are metres, times are seconds, and each so
 
 - The browser's ear filter is generic, so front and back can be confused.
 - With more than 3 voices (1 on touch devices), live playback uses fewer wall bounces. Exports always use all of them.
+- All sound is held in memory, about 700 MB for an hour of recordings. Work one scene at a time.
 - Rooms are boxes. Furniture is one overall amount, not objects.
 - Moving a voice does not shift its pitch (no Doppler effect).
 - Voices radiate equally in every direction, and height does not change over time.
