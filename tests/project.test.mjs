@@ -41,8 +41,10 @@ test('audio survives a save and reopen', () => {
 test('hostile project files are cleaned', () => {
   const bad = { format: 'hearabouts', name: 5, room: { w: 1e9, walls: 'constructor' }, ear: null, tracks: [{ name: '<img>', color: 'x"', clips: [{ sound: 's', in: -5, out: 1e9 }, { sound: 'nope' }], keys: [{ t: NaN }, { t: 1, x: 'a' }] }] };
   const p = P.clean(bad, new Map([['s', 3]]));
-  assert.equal(p.room.w, 40); assert.equal(p.room.walls, 'plaster'); assert.equal(p.tracks[0].color, 0);
-  assert.equal(p.tracks[0].clips.length, 1); assert.equal(p.tracks[0].clips[0].out, 3); assert.equal(p.tracks[0].keys.length, 1);
+  const [s] = p.scenes;
+  assert.equal(s.room.w, 40); assert.equal(s.room.walls, 'plaster'); assert.equal(s.tracks[0].color, 0);
+  assert.equal(s.tracks[0].clips.length, 1); assert.equal(s.tracks[0].clips[0].out, 3); assert.equal(s.tracks[0].keys.length, 1);
+  assert.doesNotThrow(() => P.clean({ format: 'hearabouts', cast: [null, { id: {} }], scenes: [null, { tracks: [{ id: 'x' }, 5], script: { lines: [{}] }, room: 3 }] }, new Map()));
   assert.throws(() => P.clean({}, new Map()));
   assert.equal(P.clean({ format: 'voice-studio', tracks: [] }, new Map()).format, 'hearabouts');
 });
