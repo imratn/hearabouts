@@ -63,6 +63,16 @@ Directions in brackets appear in the **Moves** tab with the moment they happen. 
 
 When pasting a script you can choose to have a narrator read the directions aloud instead. The Moves tab still lists them.
 
+## See the room
+
+The switch above the map changes how you see the scene. All three show the same thing, and you can edit in any of them.
+
+- **Plan** looks straight down.
+- **3D** shows the room as a model. Drag empty space to turn it, scroll or pinch to zoom, double-click to reset. Drag people across the floor, and drag the ↕ beside a name to raise or lower them, for a balcony or a stage. Thin lines show the sound's first bounce off each surface.
+- **My seat** is what you see from where you listen. Drag to turn your head.
+
+The 3D view needs WebGL2, and draws the same box-shaped room that you hear. It is not a tool for deciding how to build or treat a real room.
+
 ## Script layouts
 
 Text without a name goes to a narrator, unless you turn that off. Check that you have the right to record a text before you publish it.
@@ -80,6 +90,7 @@ node --test tests/*.test.mjs
 | `engine.js` | The audio engine. Usable on its own |
 | `project.js` | The story: cast, scenes, clips, movement, script reader, recording checks, file format |
 | `app.js` | The studio interface |
+| `view3d.js` | The 3D and seat views, drawn with WebGL2 and no libraries |
 | `capture.js` | Microphone capture, on the audio thread |
 | `match.js` | Works out which recording belongs to which line |
 | `files.js` | Reads folders, drops and zips |
@@ -96,6 +107,9 @@ node --test tests/*.test.mjs
 | Delete | Delete the selected clip or movement point |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Space, arrow keys in a script | Record or stop, next or previous line |
+| Arrow keys in 3D | Turn the room. `+` and `-` zoom |
+| Arrow keys in My seat | Turn your head, step forwards and back |
+| Page Up, Page Down | Raise or lower the focused person |
 | Arrow keys | Move the focused voice, listener or clip. Hold Shift for bigger steps |
 
 ## Use the engine elsewhere

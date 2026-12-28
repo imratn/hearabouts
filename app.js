@@ -2,6 +2,7 @@ import { MATERIALS, acoustics, bearing, createSpace, paths } from './engine.js';
 import * as M from './project.js';
 import * as X from './match.js';
 import { durations, gather } from './files.js';
+import { createView } from './view3d.js';
 import { zip } from './zip.js';
 
 const $ = id => document.getElementById(id);
@@ -183,7 +184,7 @@ function setRecMove(on) {
   recMove = on; $('recM').setAttribute('aria-pressed', on); $('recM').classList.toggle('on', on); $('recM').textContent = on ? 'Stop recording' : 'Record movement';
   if (on) { setDraw(false); if (!playing) begin(pos); say('Drag a voice or yourself now. The movement is recorded as the scene plays.'); }
 }
-function setDraw(on) { drawing = on; $('drawM').setAttribute('aria-pressed', on); $('stage').classList.toggle('draw', on); if (on) { if (recMove) setRecMove(false); say(`Draw a line on the floor for ${sel.who === 'ear' ? 'you' : selTrack().name} to walk along.`); } }
+function setDraw(on) { drawing = on; $('drawM').setAttribute('aria-pressed', on); $('view').classList.toggle('draw', on); if (on) { if (recMove) setRecMove(false); say(`Draw a line on the floor for ${sel.who === 'ear' ? 'you' : selTrack().name} to walk along.`); } }
 function endTake() {
   const t = take; take = null; if (!t) return;
   const w = whoOf(t.id); delete held[t.id];
@@ -202,7 +203,9 @@ const px = p => [map.x + p.x * map.s, map.y - p.y * map.s];
 const at = e => { const r = $('stage').getBoundingClientRect(); return { x: (e.clientX - r.left - map.x) / map.s, y: (map.y - e.clientY + r.top) / map.s }; };
 let when = new Map(); // who is in the room, and at what times
 const present = (id, t) => (when.get(id) || []).some(r => t >= r.a && t < r.b) || !!track(id)?.clips.some(c => t >= c.start && t < M.clipEnd(c));
-function draw() {
+/** Redraws the room, in whichever view is open. */
+function draw() { if (look === 'plan') drawPlan(); else drawSolid(); tellWhere(); }
+function drawPlan() {
   const svg = $('stage'), W = svg.clientWidth || 600, H = svg.clientHeight || 360, r = P.room, t = now();
   const s = Math.min((W - 28) / r.w, (H - 28) / r.d); map = { s, x: (W - r.w * s) / 2, y: (H + r.d * s) / 2 };
   const x0 = map.x, y0 = map.y - r.d * s, step = Math.max(r.w, r.d) > 14 ? 5 : 1; let grid = '';
@@ -236,31 +239,107 @@ function draw() {
   const focus = document.activeElement?.dataset?.drag;
   svg.innerHTML = html;
   if (focus) svg.querySelector(`[data-drag="${focus}"]`)?.focus({ preventScroll: true });
-  const id = sel.who !== 'ear' && track(sel.who) ? sel.who : P.tracks[0]?.id;
+}
+function tellWhere() {
+  const t = now(), id = sel.who !== 'ear' && track(sel.who) ? sel.who : P.tracks[0]?.id;
   if (id) {
     const sc = sceneAt(id, t), m = paths(sc)[0].dist, b = Math.round(bearing(sc)), q = Math.abs(b);
     $('where').textContent = !present(id, t) ? `${track(id).name} is offstage now` : `${track(id).name} is ${m.toFixed(1)} m away, ${m < 0.1 ? 'on top of you' : q < 8 ? 'straight ahead' : q > 172 ? 'directly behind you' : `${q}° to your ${b > 0 ? 'right' : 'left'}${q > 100 ? ', behind you' : ''}`}`;
   } else $('where').textContent = 'Add a voice to begin.';
 }
-$('stage').addEventListener('pointerdown', e => {
-  const p = at(e);
+// ---------- 3D and seat views ----------
+let look = 'plan', solid = null; const tags = new Map(), fingers = new Map();
+const parts3 = c => c.match(/[\d.]+/g).slice(0, 3).map(k => k / 255), colorOf = () => parts3(getComputedStyle(document.body).backgroundColor), inkOf = () => parts3(getComputedStyle(document.body).color);
+function setLook(to) {
+  if (to !== 'plan' && !solid) { try { solid = createView($('solid')); } catch { say('This browser cannot show 3D. The plan still does everything.'); to = 'plan'; } }
+  look = to; try { localStorage.setItem('hearabouts.view', to); } catch { /* not kept */ }
+  $('stage').style.display = to === 'plan' ? '' : 'none'; $('solid').hidden = $('tags').hidden = to === 'plan'; $('view').dataset.look = to;
+  document.querySelectorAll('[data-look-to]').forEach(b => b.setAttribute('aria-pressed', b.dataset.lookTo === to));
+  $('solid').setAttribute('aria-label', to === 'seat' ? 'The view from your seat. Left and right arrows turn your head, up and down step forwards and back.' : 'The room in 3D. Arrow keys turn it, plus and minus zoom. Use the name tags to move people.');
+  draw(); if (to === 'orbit') say('Drag the room to turn it, and scroll or pinch to zoom. Drag the ↕ beside a name to raise someone.'); else if (to === 'seat') say('This is what you see from where you sit. Drag to turn your head.');
+}
+const shownPeople = t => P.tracks.filter(x => x.id === sel.who || held[x.id] || present(x.id, t));
+const speakingNow = (k, t) => audible(k) && (playing || recording) && k.clips.some(c => t >= c.start && t < M.clipEnd(c));
+/** The direct path and the first bounce off each surface, as in the engine. */
+function soundPaths(v, e) {
+  const r = P.room, out = [], faces = r.open ? [['z', 0]] : [['x', 0], ['x', r.w], ['y', 0], ['y', r.d], ['z', 0], ['z', r.h]];
+  for (const [ax, wall] of faces) { const p = Math.abs(v[ax] - wall), q = Math.abs(e[ax] - wall), u = p + q ? p / (p + q) : 0.5, hit = {}; for (const k of 'xyz') hit[k] = k === ax ? wall : v[k] + (e[k] - v[k]) * u; out.push([[v.x, v.y, v.z], [hit.x, hit.y, hit.z], [e.x, e.y, e.z]]); }
+  return out;
+}
+function drawSolid() {
+  const t = now(), r = P.room, seat = look === 'seat', e = pose('ear', t), ground = w => w.keys.map(k => [k.x, k.y, 0.03]), lines = [], people = shownPeople(t).map(k => ({ id: k.id, ...pose(k.id, t), color: COLORS[k.color], alpha: present(k.id, t) ? 1 : 0.35, selected: sel.who === k.id, talking: speakingNow(k, t) }));
+  if (!seat) for (const w of [P.ear, ...shownPeople(t)]) if (w.keys.length > 1) lines.push({ points: ground(w), color: w === P.ear ? BLUE : COLORS[w.color], width: 1.8 });
+  if (stroke) lines.push({ points: stroke.map(p => [p.x, p.y, 0.04]), color: DARK, width: 2.6 });
+  const s = people.find(p => p.selected); if (s && !seat) { for (const points of soundPaths(s, e)) lines.push({ points, color: inkOf(), alpha: 0.32, width: 0.8 }); lines.push({ points: [[s.x, s.y, s.z], [e.x, e.y, e.z]], color: s.color, width: 1.6 }); }
+  solid.draw({ room: r, floor: FLOOR[r.floor], wall: FLOOR[r.walls], ceiling: FLOOR[r.ceiling], sky: r.open ? (matchMedia('(prefers-color-scheme:dark)').matches ? [0.1, 0.13, 0.2] : [0.78, 0.88, 0.94]) : seat ? [0.1, 0.08, 0.11] : colorOf(), ink: inkOf(), seat, people, ear: { ...e, color: BLUE, selected: sel.who === 'ear' }, lines, places: P.places || [] });
+  drawTags(people, e, seat);
+}
+const tagWide = text => text.length * 8.2 + 26;
+/** Name tags are real buttons over the picture, so people can be found and moved without a mouse. */
+function drawTags(people, e, seat) {
+  const { W, H } = solid.size(), seen = new Set(), taken = [], edge = { left: 0, right: 0 };
+  const want = [...people.map(p => ({ id: p.id, p: [p.x, p.y, p.z + 0.24], text: p.alpha < 1 ? `${track(p.id).name} (offstage)` : track(p.id).name, on: p.selected, c: p.color, talk: p.talking })), ...(seat ? [] : [{ id: 'ear', p: [e.x, e.y, e.z + 0.26], text: 'You', on: sel.who === 'ear', c: BLUE }]), ...(P.places || []).map(q => ({ id: `place:${q.name}`, p: [q.x, q.y, 0.36], text: q.name, place: true }))];
+  for (const w of want) w.s = solid.screen(w.p);
+  want.sort((a, b) => !!b.on - !!a.on || a.s.depth - b.s.depth); const who = want.find(w => w.on); if (who && !seat && !who.s.behind) want.splice(1, 0, { id: 'raise', p: who.p, s: who.s, text: '↕', c: who.c });
+  for (const w of want) {
+    seen.add(w.id); let b = tags.get(w.id); if (!b) { b = document.createElement(w.place ? 'span' : 'button'); if (!w.place) b.dataset.drag = w.id; if (w.id === 'raise') { b.tabIndex = -1; b.title = 'Drag up or down to change the height'; b.setAttribute('aria-hidden', 'true'); } $('tags').append(b); tags.set(w.id, b); }
+    const s = w.s; let x = s.x, y = s.y, text = w.text, cls = ''; const out = s.behind || x < 0 || x > W, side = seat && !w.place && out ? (Math.sin(((Math.atan2(w.p[0] - e.x, w.p[1] - e.y) * 180) / Math.PI - e.f) * Math.PI / 180) >= 0 ? 'right' : 'left') : '';
+    if (side) { x = side === 'right' ? W - 8 : 8; y = H / 2 + edge[side]++ * 34; text = side === 'right' ? `${w.text} ›` : `‹ ${w.text}`; cls = side; }
+    else if (!out) { // Tags climb over one another rather than overlap.
+      const wide = tagWide(text) / 2; x = Math.max(wide, Math.min(W - wide, x)); y = Math.min(H - 6, y); if (w.id === 'raise') { x = s.x + tagWide(who.text) / 2 + 20; y = who.y; }
+      for (let k = 0; k < 12; k++) { const hit = taken.find(q => Math.abs(q.x - x) < q.wide + wide && Math.abs(q.y - y) < 28); if (!hit || w.id === 'raise') break; y = hit.y - 29; } y = Math.max(28, y); taken.push({ x, y, wide }); w.y = y;
+    }
+    b.className = cls; b.hidden = out && !side; if (b.textContent !== text) b.textContent = text; b.classList.toggle('on', !!w.on); b.classList.toggle('talk', !!w.talk); b.style.setProperty('--c', w.c || DARK); b.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+  for (const [id, b] of tags) if (!seen.has(id)) { b.remove(); tags.delete(id); }
+}
+const inView = e => { const r = $('view').getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+/** The spot under the pointer, on the floor or at height z. Null when it points past the horizon. */
+const spotAt = (e, z = 0) => (look === 'plan' ? at(e) : solid.level(...inView(e), z));
+/** What the pointer is on: a person, 'turn' (which way you face), 'raise' (the handle by a name), or nothing. */
+function grabbed(e) {
+  const tag = e.target.closest('[data-drag]'); if (tag) return tag.dataset.drag; if (look === 'plan') return null;
+  const [x, y] = inView(e), t = now(), near = (p, r) => { const s = solid.screen(p); return !s.behind && Math.hypot(s.x - x, s.y - y) < r ? s.depth : Infinity; }, ear = pose('ear', t), seat = look === 'seat';
+  if (!seat) {
+    const f = (ear.f * Math.PI) / 180; if (near([ear.x + Math.sin(f) * 0.7, ear.y + Math.cos(f) * 0.7, ear.z], 18) < Infinity) return 'turn';
+  }
+  let best = null, close = Infinity;
+  for (const [id, p] of [...shownPeople(t).map(k => [k.id, pose(k.id, t)]), ...(seat ? [] : [['ear', ear]])]) {
+    const a = solid.screen([p.x, p.y, p.z + 0.1]), b = solid.screen([p.x, p.y, p.z > 1.95 ? p.z - 1.55 : 0]); if (a.behind || b.behind) continue;
+    const dx = b.x - a.x, dy = b.y - a.y, u = clamp(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1), wide = Math.max(14, 0.24 / solid.scale([p.x, p.y, p.z])); if (Math.hypot(a.x + dx * u - x, a.y + dy * u - y) < wide && a.depth < close) { close = a.depth; best = id; }
+  }
+  return best;
+}
+const inRoom = p => ({ x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) }), topOf = id => (P.room.open ? 6 : Math.min(12, P.room.h - 0.1));
+
+$('view').addEventListener('pointerdown', e => {
+  if (e.button) return; const p = spotAt(e); fingers.set(e.pointerId, inView(e));
+  if (fingers.size === 2 && look !== 'plan') { if (drag?.id) delete held[drag.id]; drag = null; stroke = null; return; }
   if (aim) {
-    const { cue: c, place: named } = aim; e.preventDefault(); const spot = { x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) };
+    e.preventDefault(); if (!p) return say('Click on the floor.'); const { cue: c, place: named } = aim, spot = inRoom(p);
     if (named) { P.places = [...P.places.filter(q => q.name !== named), { name: named, ...spot }]; act(c, spotFor(c) || spot, `The ${named} is on the map now, and ${track(c.who).name} walks to it.`); } else act(c, spot);
     nextCueSoon(); return;
   }
-  if (drawing) { stroke = [{ x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) }]; $('stage').setPointerCapture(e.pointerId); e.preventDefault(); return; }
-  const g = e.target.closest('[data-drag]'); if (!g) return;
-  const what = g.dataset.drag, id = what === 'turn' ? 'ear' : what, w = pose(id, now());
-  select(id); drag = { what, id, dx: w.x - p.x, dy: w.y - p.y, moved: false };
-  $('stage').setPointerCapture(e.pointerId); e.preventDefault();
+  if (drawing) { e.preventDefault(); if (!p) return; stroke = [inRoom(p)]; $('view').setPointerCapture(e.pointerId); return; }
+  const what = grabbed(e); if (!what && look === 'plan') return; e.preventDefault(); $('view').setPointerCapture(e.pointerId);
+  if (!what) { drag = { what: 'camera', last: inView(e) }; $('solid').focus({ preventScroll: true }); return; }
+  const id = what === 'turn' ? 'ear' : what === 'raise' ? sel.who : what, w = pose(id, now()), z = look === 'plan' ? 0 : w.z * 0.6, q = spotAt(e, z) || w;
+  if (what !== 'raise' && what !== 'turn') select(id); drag = { what, id, z, dx: w.x - q.x, dy: w.y - q.y, z0: whoOf(id).z, y0: e.clientY, unit: look === 'plan' ? 0 : solid.scale([w.x, w.y, w.z]), moved: false };
 });
-$('stage').addEventListener('pointermove', e => {
-  if (stroke) { const p = at(e), q = { x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) }, l = stroke.at(-1); if (Math.hypot(q.x - l.x, q.y - l.y) > 0.05) { stroke.push(q); draw(); } return; }
+$('view').addEventListener('pointermove', e => {
+  const here2 = inView(e);
+  if (fingers.has(e.pointerId)) { if (fingers.size === 2 && look === 'orbit') { const [f, g] = [...fingers.values()], was = Math.hypot(f[0] - g[0], f[1] - g[1]); fingers.set(e.pointerId, here2); const [m, n] = [...fingers.values()], is = Math.hypot(m[0] - n[0], m[1] - n[1]); if (was > 10) solid.zoom(is / was); draw(); return; } fingers.set(e.pointerId, here2); }
+  if (stroke) { const p = spotAt(e); if (!p) return; const q = inRoom(p), l = stroke.at(-1); if (Math.hypot(q.x - l.x, q.y - l.y) > 0.05) { stroke.push(q); draw(); } return; }
   if (!drag) return;
-  const p = at(e), w = pose(drag.id, now()); drag.moved = true;
-  held[drag.id] = drag.what === 'turn' ? { ...w, f: ((Math.atan2(p.x - w.x, p.y - w.y) * 180) / Math.PI + 360) % 360 }
-    : { ...w, x: clamp(p.x + drag.dx, 0.2, P.room.w - 0.2), y: clamp(p.y + drag.dy, 0.2, P.room.d - 0.2) };
+  if (drag.what === 'camera') {
+    const dx = here2[0] - drag.last[0], dy = here2[1] - drag.last[1]; drag.last = here2; if (!dx && !dy) return;
+    if (look === 'orbit') solid.spin(dx, dy); else { solid.tilt(dy); const w = pose('ear', now()); drag.id = 'ear'; drag.moved = true; held.ear = { ...w, f: (w.f - dx * 0.25 + 360) % 360 }; if (recMove && playing && !take) take = { id: 'ear', keys: [] }; if (!playing) place(); }
+    draw(); return;
+  }
+  const w = pose(drag.id, now()); drag.moved = true;
+  if (drag.what === 'raise') { whoOf(drag.id).z = clamp(Math.round((drag.z0 + (drag.y0 - e.clientY) * drag.unit) * 20) / 20, 0.2, topOf(drag.id)); if (!playing) place(); refresh(); say(`${drag.id === 'ear' ? 'Your ears are' : `${whoOf(drag.id).name}’s mouth is`} ${whoOf(drag.id).z.toFixed(2)} m above the floor.`); return; }
+  const p = spotAt(e, drag.what === 'turn' ? w.z : drag.z); if (!p) return;
+  held[drag.id] = drag.what === 'turn' ? { ...w, f: ((Math.atan2(p.x - w.x, p.y - w.y) * 180) / Math.PI + 360) % 360 } : { ...w, ...inRoom({ x: p.x + drag.dx, y: p.y + drag.dy }) };
   if (recMove && playing && !take) take = { id: drag.id, keys: [] };
   if (!playing) { place(); draw(); }
 });
@@ -276,16 +355,28 @@ function drop() {
     return;
   }
   if (!drag) return;
-  const { id, moved } = drag; drag = null;
+  const { id, moved, what } = drag; drag = null;
   if (take) return endTake();
+  if (what === 'raise') { commit(); return; }
+  if (what === 'camera' && !id) return;
   if (moved && held[id]) { const p = held[id], had = whoOf(id).keys.length; delete held[id]; setPose(id, p); commit(had ? `${id === 'ear' ? 'You' : whoOf(id).name} will be here by ${clock(now())}.` : ''); }
   delete held[id]; refresh();
 }
-$('stage').addEventListener('pointerup', drop); $('stage').addEventListener('pointercancel', drop);
+for (const n of ['pointerup', 'pointercancel']) $('view').addEventListener(n, e => { fingers.delete(e.pointerId); drop(); });
+$('view').addEventListener('wheel', e => { if (look !== 'orbit') return; e.preventDefault(); solid.zoom(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015))); draw(); }, { passive: false });
+$('solid').addEventListener('dblclick', () => { if (look === 'orbit') { solid.home(); draw(); } });
+document.querySelectorAll('[data-look-to]').forEach(b => { b.onclick = () => setLook(b.dataset.lookTo); });
 setInterval(() => { if (take && playing && drag) { const p = held[take.id]; take.keys.push({ t: now(), x: p.x, y: p.y, f: p.f }); } }, 33);
-$('stage').addEventListener('keydown', e => {
+$('solid').addEventListener('keydown', e => {
+  const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+  if (look === 'orbit') { if (k) solid.spin(k[0] * 20, -k[1] * 14); else if (e.key === '+' || e.key === '=') solid.zoom(1.15); else if (e.key === '-') solid.zoom(1 / 1.15); else return; e.preventDefault(); draw(); return; }
+  if (!k) return; e.preventDefault(); const p = pose('ear', now()), f = (p.f * Math.PI) / 180; sel = { who: 'ear', clip: null, key: null };
+  setPose('ear', k[0] ? { ...p, f: (p.f + k[0] * 10 + 360) % 360 } : { ...p, ...inRoom({ x: p.x + Math.sin(f) * 0.25 * k[1], y: p.y + Math.cos(f) * 0.25 * k[1] }) }); commit();
+});
+$('view').addEventListener('keydown', e => {
   const id = e.target.dataset?.drag, k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]; if (!id || id === 'turn') return;
   if (e.key === 'Enter') return select(id);
+  if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); select(id); const w = whoOf(id); w.z = clamp(w.z + (e.key === 'PageUp' ? 0.1 : -0.1), 0.2, topOf(id)); commit(); return; }
   if (!k) return; e.preventDefault(); select(id); const p = pose(id, now()), by = e.shiftKey ? 1 : 0.25;
   setPose(id, { ...p, x: clamp(p.x + k[0] * by, 0.2, P.room.w - 0.2), y: clamp(p.y + k[1] * by, 0.2, P.room.d - 0.2) }); commit();
 });
@@ -671,7 +762,7 @@ function spotFor(c) {
   if (c.kind === 'person' && track(c.target)) return M.meet(track(c.who), track(c.target), c.t, { others, inside });
   const p = c.kind === 'place' && placeNamed(c.place); return p ? M.meet(track(c.who), p, c.t, { others, inside, gap: 0.4 }) : null;
 }
-function setAim(a) { aim = a; $('stage').classList.toggle('draw', !!a); if (a) { if (drawing) setDraw(false); if (recMove) setRecMove(false); say(a.place ? `Click where the ${a.place} is.` : `Click where ${track(a.cue.who).name} goes.`); } }
+function setAim(a) { aim = a; $('view').classList.toggle('draw', !!a); if (a) { if (drawing) setDraw(false); if (recMove) setRecMove(false); say(a.place ? `Click where the ${a.place} is.` : `Click where ${track(a.cue.who).name} goes.`); } }
 function act(c, spot, note) {
   const w = track(c.who), secs = M.walkTo(w, c.t, { x: clamp(spot.x, 0.3, P.room.w - 0.3), y: clamp(spot.y, 0.3, P.room.d - 0.3) }, { ear: M.poseAt(P.ear, c.t) }); c.cue.done = true;
   setAim(null); commit(note || (secs ? `${w.name} walks there in ${secs.toFixed(1)} seconds, from ${clock(c.t)}.` : `${w.name} is already there.`));
@@ -935,12 +1026,13 @@ async function demo() {
   sel = { who: b.id, clip: null, key: null };
 }
 
-const resize = new ResizeObserver(() => { draw(); frameUi(); }); resize.observe($('stage'));
+const resize = new ResizeObserver(() => { draw(); frameUi(); }); resize.observe($('view'));
 (async () => {
   const back = await recall(); let note = 'Your last scene is back.';
   if (!back) { try { await demo(); note = 'This is a sample scene with computer-made voices. Put on headphones and press Play, or choose New to start your own.'; } catch { S = M.newStory(); cur = 0; sel.who = P.tracks[0].id; note = 'Record or upload a voice to begin.'; } }
   if (!whoOf(sel.who)) sel.who = P.tracks[0]?.id || 'ear';
+  let saved = 'plan'; try { saved = localStorage.getItem('hearabouts.view') || 'plan'; } catch { /* plan */ } if (saved === 'orbit' || saved === 'seat') setLook(saved);
   showTab(sel.who === 'ear' ? 'ear' : 'voice'); last = ''; commit(note); loadSounds();
 })();
 requestAnimationFrame(loop);
-window.studio = { get story() { return S; }, get project() { return P; }, get at() { return cur; }, renderFiles, renderScene, bank, seek, strips }; // handy in the console and for tests
+window.studio = { get story() { return S; }, get project() { return P; }, get at() { return cur; }, renderFiles, renderScene, bank, seek, strips, setLook, get solid() { return solid; } }; // handy in the console and for tests

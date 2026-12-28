@@ -1,0 +1,165 @@
+// A small WebGL2 view of a scene: a room, people, and the sound's paths. No libraries.
+// Metres throughout, as in the engine: x right, y up the plan, z height.
+
+// ---------- Vectors and matrices (column-major, z up) ----------
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = a => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+export const mul = (a, b) => { const o = new Array(16).fill(0); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
+const perspective = (fov, aspect, near, far) => { const f = 1 / Math.tan(fov / 2); return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, (2 * far * near) / (near - far), 0]; };
+const lookAt = (eye, to, up = [0, 0, 1]) => { const z = unit(sub(eye, to)), x = unit(cross(up, z)), y = cross(z, x); return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1]; };
+const place = (p, s, turn = 0) => { const c = Math.cos(turn), n = Math.sin(turn); return [c * s[0], n * s[0], 0, 0, -n * s[1], c * s[1], 0, 0, 0, 0, s[2], 0, p[0], p[1], p[2], 1]; };
+/** A unit upright cylinder stretched from a to b. */
+const between = (a, b, r) => { const d = sub(b, a), l = Math.hypot(...d) || 1e-6, z = [d[0] / l, d[1] / l, d[2] / l], x = unit(cross(Math.abs(z[2]) > 0.95 ? [1, 0, 0] : [0, 0, 1], z)), y = cross(z, x); return [x[0] * r, x[1] * r, x[2] * r, 0, y[0] * r, y[1] * r, y[2] * r, 0, d[0], d[1], d[2], 0, a[0], a[1], a[2], 1]; };
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+
+/** Where the eye is and what it sees. `cam` is { yaw, pitch, zoom } round the room, or a seat. */
+export function eyeFor(room, cam, seat, aspect) {
+  if (seat) {
+    const f = (seat.f * Math.PI) / 180, p = (cam.look * Math.PI) / 180, dir = [Math.sin(f) * Math.cos(p), Math.cos(f) * Math.cos(p), Math.sin(p)], eye = [seat.x, seat.y, seat.z], fov = Math.min(1.4, Math.max(0.9, 2 * Math.atan(Math.tan(0.8) / aspect)));
+    return { eye, fov, vp: mul(perspective(fov, aspect, 0.05, 400), lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]])) };
+  }
+  const fov = 0.6, tall = room.open ? 2 : room.h, mid = [room.w / 2, room.d / 2, tall * 0.35], dir = [-Math.sin(cam.yaw) * Math.cos(cam.pitch), -Math.cos(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch)];
+  // Step back until the room fits, then centre what is seen of it (a shift of the lens, so nothing leans).
+  const corners = Array.from({ length: 8 }, (_, i) => [i & 1 ? room.w : 0, i & 2 ? room.d : 0, i & 4 ? tall : 0]), look = far => { const eye = mid.map((m, i) => m + dir[i] * far); eye[2] = Math.max(0.3, eye[2]); return [eye, mul(perspective(fov, aspect, 0.1, 1000), lookAt(eye, mid))]; };
+  const spread = vp => { const q = corners.map(c => toClip(vp, c)); return q.some(c => c[3] < 0.1) ? null : [0, 1].map(k => { const n = q.map(c => c[k] / c[3]), lo = Math.min(...n), hi = Math.max(...n); return [(lo + hi) / 2, (hi - lo) / 2]; }); };
+  let far = 1.5, s = null; for (let k = 0; k < 160; k++, far *= 1.04) { s = spread(look(far)[1]); if (s && s[0][1] < 0.94 && s[1][1] < 0.9) break; }
+  far /= cam.zoom; const [eye, vp] = look(far); if (s) for (let c = 0; c < 4; c++) for (const k of [0, 1]) vp[c * 4 + k] -= s[k][0] * vp[c * 4 + 3];
+  return { eye, fov, far, vp };
+}
+const toClip = (m, p) => [0, 1, 2, 3].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+/** Room point to pixels: { x, y, behind, depth }. */
+export function toScreen(vp, p, W, H) { const q = toClip(vp, p), w = q[3]; return { x: ((q[0] / w + 1) / 2) * W, y: ((1 - q[1] / w) / 2) * H, behind: w < 0.05, depth: w }; }
+/** The direction a pixel looks in, as a ray from the eye. */
+export function rayFrom(vp, eye, x, y, W, H) {
+  const u = (x / W) * 2 - 1, v = 1 - (y / H) * 2, row = r => [vp[r], vp[4 + r], vp[8 + r]], a = sub(row(0), row(3).map(k => k * u)), b = sub(row(1), row(3).map(k => k * v)), d = unit(cross(a, b)); // on both planes u and v
+  return dot(d, row(3)) > 0 ? d : d.map(k => -k);
+}
+/** Where a pixel meets the level surface at height z, or null if it looks above it. */
+export function onLevel(eye, dir, z) { const t = (z - eye[2]) / dir[2]; return Number.isFinite(t) && t > 0 && t < 400 ? { x: eye[0] + dir[0] * t, y: eye[1] + dir[1] * t } : null; }
+
+// ---------- Shapes ----------
+function lathe(profile, n = 24) { // [radius, height] pairs, bottom to top
+  const v = [], idx = [];
+  profile.forEach(([r, z], i) => { const a = profile[Math.max(0, i - 1)], b = profile[Math.min(profile.length - 1, i + 1)], nz = -(b[0] - a[0]), nr = b[1] - a[1], l = Math.hypot(nz, nr) || 1; for (let k = 0; k <= n; k++) { const t = (k / n) * Math.PI * 2, c = Math.cos(t), s = Math.sin(t); v.push(c * r, s * r, z, (c * nr) / l, (s * nr) / l, nz / l); } });
+  for (let i = 0; i < profile.length - 1; i++) for (let k = 0; k < n; k++) { const a = i * (n + 1) + k, b = a + n + 1; idx.push(a, a + 1, b, a + 1, b + 1, b); }
+  return [v, idx];
+}
+const SHAPES = {
+  tube: lathe([[1, 0], [1, 1]], 10),
+  drum: lathe([[0, 0], [0.0001, 0], [1, 0], [1, 0.0001], [1, 0.9999], [1, 1], [0.0001, 1], [0, 1]], 28),
+  ball: lathe(Array.from({ length: 15 }, (_, i) => { const a = (i / 14) * Math.PI - Math.PI / 2; return [Math.cos(a), Math.sin(a)]; }), 24),
+  cone: lathe([[1, 0], [0.0001, 1]], 16),
+  body: lathe([[0, 0], [0.17, 0], [0.185, 0.03], [0.16, 0.12], [0.135, 0.4], [0.17, 0.68], [0.185, 0.8], [0.15, 0.9], [0.06, 0.95], [0.05, 1]], 24),
+  band: (() => { const v = [], idx = [], n = 20, m = 8; for (let i = 0; i <= n; i++) for (let k = 0; k <= m; k++) { const a = (i / n) * Math.PI, b = (k / m) * Math.PI * 2, c = [Math.cos(a), 0, Math.sin(a)], q = [c[0] * Math.cos(b), Math.sin(b), c[2] * Math.cos(b)]; v.push(c[0] + q[0] * 0.12, q[1] * 0.2, c[2] + q[2] * 0.12, ...q); if (i < n && k < m) { const s = i * (m + 1) + k; idx.push(s, s + m + 1, s + 1, s + 1, s + m + 1, s + m + 2); } } return [v, idx]; })(),
+  quad: [[0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1], [0, 1, 2, 0, 2, 3]],
+  cube: (() => { const v = [], idx = []; [[0, 1, 2], [1, 2, 0], [2, 0, 1]].forEach(([a, b, c]) => { for (const s of [0, 1]) { const o = v.length / 6, nn = [0, 0, 0]; nn[a] = s ? 1 : -1; for (const [p, q] of [[0, 0], [1, 0], [1, 1], [0, 1]]) { const w = [0, 0, 0]; w[a] = s; w[b] = p; w[c] = q; v.push(...w, ...nn); } idx.push(...(s ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2]).map(k => k + o)); } }); return [v, idx]; })(),
+};
+const LOOK = { plaster: 0, wood: 1, tile: 2, brick: 3, grass: 4, carpet: 5, curtain: 6, acoustic: 7, concrete: 8, glass: 0 };
+
+const VERT = `#version 300 es
+in vec3 p; in vec3 n; uniform mat4 vp, m; uniform vec3 inv; out vec3 w, nn;
+void main(){ vec4 q = m * vec4(p, 1.); w = q.xyz; nn = mat3(m) * (n * inv); gl_Position = vp * q; }`;
+const FRAG = `#version 300 es
+precision highp float; in vec3 w, nn; out vec4 o;
+uniform vec3 color, eye, sky, size; uniform float alpha, glow, open; uniform int look, blobs; uniform vec3 blob[24];
+float hash(vec2 v){ return fract(sin(dot(v, vec2(12.99, 78.23))) * 43758.55); }
+float noise(vec2 v){ vec2 i = floor(v), f = fract(v); f = f*f*(3.-2.*f); return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
+float seam(float v, float wide){ float a = abs(fract(v - .5) - .5), f = fwidth(v); return mix(1. - smoothstep(wide, wide + f, a), wide * 2., clamp(f * 2., 0., 1.)); }
+void main(){
+  vec3 k = normalize(nn), c = color; float d = length(eye - w), soft = exp(-d * .03);
+  vec2 u = abs(k.z) > .5 ? w.xy : abs(k.x) > .5 ? w.yz : w.xz;
+  if (look == 1) { float row = floor(u.y / .16); float shift = hash(vec2(row, 3.)) * 2.; c *= .93 + .12 * hash(vec2(row, floor((u.x + shift) / 1.6))) * soft; c *= 1. - .22 * soft * max(seam(u.y / .16, .02), seam((u.x + shift) / 1.6, .003)); }
+  else if (look == 2) c = mix(c, vec3(1.), .35 * max(seam(u.x / .4, .012), seam(u.y / .4, .012)));
+  else if (look == 3) { float r = floor(u.y / .1); float s = max(seam(u.y / .1, .05), seam(u.x / .3 + mod(r, 2.) * .5, .02)); c = mix(c * (.9 + .18 * hash(vec2(floor(u.x / .3 + mod(r, 2.) * .5), r)) * soft), vec3(.86, .82, .76), .6 * s); }
+  else if (look == 4) c *= .84 + .3 * noise(u * 1.3) * (.5 + .5 * noise(u * 9.));
+  else if (look == 5) c *= .93 + .12 * noise(u * 45.) * soft + .02;
+  else if (look == 6) c *= .82 + .2 * abs(sin(u.x * 14.));
+  else if (look == 7) c *= .82 + .22 * abs(fract(u.x / .15) - .5) * 2.;
+  else if (look == 8) c *= (.93 + .1 * noise(u * 2.5)) * (1. - .16 * max(seam(u.x / 1.8, .004), seam(u.y / 1.8, .004)));
+  if (look >= 0) { // the room itself: corners gather shade, people cast some
+    if (open < .5) { vec3 e = min(w, size - w); float a = 1.; if (abs(k.x) < .5) a *= .82 + .18 * smoothstep(0., .9, e.x); if (abs(k.y) < .5) a *= .82 + .18 * smoothstep(0., .9, e.y); if (abs(k.z) < .5) a *= .84 + .16 * smoothstep(0., .8, w.z); c *= a; }
+    if (k.z > .5) for (int i = 0; i < blobs; i++) c *= 1. - .42 * (1. - smoothstep(blob[i].z * .35, blob[i].z, length(w.xy - blob[i].xy)));
+  }
+  float light = .62 + .3 * max(0., dot(k, normalize(vec3(.35, -.5, .8)))) + .14 * k.z; c *= mix(light, 1., glow);
+  if (open > .5) c = mix(c, sky, smoothstep(25., 110., d));
+  o = vec4(c, alpha);
+}`;
+
+/** Draws scenes onto a canvas. Throws if the browser has no WebGL2. */
+export function createView(canvas) {
+  let gl, prog, at = {}, meshes = {}, view = null, lost = false; const cam = { yaw: -0.5, pitch: 0.62, zoom: 1, look: -4 };
+  function setUp() {
+    gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power' }); if (!gl) throw new Error('no webgl2');
+    const part = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    prog = gl.createProgram(); gl.attachShader(prog, part(gl.VERTEX_SHADER, VERT)); gl.attachShader(prog, part(gl.FRAGMENT_SHADER, FRAG)); gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'n'); gl.linkProgram(prog); gl.useProgram(prog);
+    for (const u of ['vp', 'm', 'inv', 'color', 'eye', 'sky', 'size', 'alpha', 'glow', 'open', 'look', 'blobs', 'blob']) at[u] = gl.getUniformLocation(prog, u);
+    for (const [name, [v, i]] of Object.entries(SHAPES)) { const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(i), gl.STATIC_DRAW); meshes[name] = { vao, n: i.length }; }
+    gl.enable(gl.DEPTH_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.cullFace(gl.BACK);
+  }
+  setUp();
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; }); canvas.addEventListener('webglcontextrestored', () => { lost = false; setUp(); if (view) draw(view.state); });
+
+  function put(shape, m, color, { alpha = 1, look = -1, glow = 0, cull = false } = {}) {
+    const len = i => m[i] * m[i] + m[i + 1] * m[i + 1] + m[i + 2] * m[i + 2] || 1;
+    gl.uniformMatrix4fv(at.m, false, m); gl.uniform3f(at.inv, 1 / len(0), 1 / len(4), 1 / len(8)); gl.uniform3fv(at.color, typeof color === 'string' ? rgb(color) : color); gl.uniform1f(at.alpha, alpha); gl.uniform1f(at.glow, glow); gl.uniform1i(at.look, look);
+    if (cull) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE); if (alpha < 1) { gl.enable(gl.BLEND); gl.depthMask(false); } else { gl.disable(gl.BLEND); gl.depthMask(true); }
+    gl.bindVertexArray(meshes[shape].vao); gl.drawElements(gl.TRIANGLES, meshes[shape].n, gl.UNSIGNED_SHORT, 0);
+  }
+
+  /**
+   * state: { room, floor, wall, ceiling (colours), sky, ink, seat, people: [{ x, y, z, color, alpha, selected, talking }],
+   *          ear: { x, y, z, f, selected }, lines: [{ points, color, width, alpha }], places: [{ x, y }] }
+   */
+  function draw(state) {
+    if (lost) return; const dpr = Math.min(2, globalThis.devicePixelRatio || 1), W = canvas.clientWidth || 300, H = canvas.clientHeight || 200;
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+    const { room, seat, ear } = state, e = eyeFor(room, cam, seat ? ear : null, W / H), { w, d, h } = room; view = { ...e, W, H, state };
+    gl.viewport(0, 0, canvas.width, canvas.height); gl.depthMask(true); gl.clearColor(...state.sky, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.useProgram(prog);
+    gl.uniformMatrix4fv(at.vp, false, e.vp); gl.uniform3fv(at.eye, e.eye); gl.uniform3fv(at.sky, state.sky); gl.uniform3f(at.size, w, d, h); gl.uniform1f(at.open, room.open ? 1 : 0);
+    const bodies = [...state.people.filter(p => p.alpha > 0.6), ...(seat ? [] : [ear])].slice(0, 24); gl.uniform1i(at.blobs, bodies.length); if (bodies.length) gl.uniform3fv(at.blob, bodies.flatMap(p => [p.x, p.y, 0.5 + Math.max(0, p.z - 1.9) * 0.12]));
+    // The room. Its walls face inwards, so whichever stands between us and the scene is not drawn.
+    if (room.open) put('quad', place([w / 2 - 150, d / 2 - 150, 0], [300, 300, 1]), state.floor, { look: LOOK[room.floor] });
+    else {
+      const wall = { look: LOOK[room.walls], cull: true }, up = (o, a, b) => [a[0], a[1], a[2], 0, b[0], b[1], b[2], 0, ...cross(unit(a), unit(b)), 0, ...o, 1];
+      put('quad', place([0, 0, 0], [w, d, 1]), state.floor, { look: LOOK[room.floor], cull: true });
+      put('quad', up([0, d, 0], [w, 0, 0], [0, 0, h]), state.wall, wall); put('quad', up([w, 0, 0], [-w, 0, 0], [0, 0, h]), state.wall, wall);
+      put('quad', up([0, 0, 0], [0, d, 0], [0, 0, h]), state.wall, wall); put('quad', up([w, d, 0], [0, -d, 0], [0, 0, h]), state.wall, wall);
+      if (seat) put('quad', up([0, d, h], [w, 0, 0], [0, -d, 0]), state.ceiling, { look: LOOK[room.ceiling], cull: true });
+      const r = seat ? 0.006 : (e.far || 8) * 0.0011, c = [[0, 0], [w, 0], [w, d], [0, d]]; c.forEach(([x, y], i) => { const [u, v] = c[(i + 1) % 4]; for (const z of [0, h]) put('tube', between([x, y, z], [u, v, z], r), state.ink, { glow: 1 }); put('tube', between([x, y, 0], [x, y, h], r), state.ink, { glow: 1 }); });
+    }
+    for (const q of state.places) { put('cube', place([q.x - 0.13, q.y - 0.13, 0], [0.26, 0.26, 0.34]), '#ffffff'); }
+    const thin = p => (seat ? 0.004 : Math.hypot(...sub(e.eye, p)) * 0.0013);
+    const solid = p => {
+      const feet = p.z > 1.95 ? p.z - 1.55 : 0, tall = Math.max(0.25, p.z - feet - 0.09), o = { alpha: p.alpha ?? 1 };
+      if (feet) { put('drum', place([p.x, p.y, feet - 0.07], [0.5, 0.5, 0.07]), '#8d8494', o); put('tube', between([p.x, p.y, 0], [p.x, p.y, feet - 0.07], 0.035), '#8d8494', o); }
+      put('body', place([p.x, p.y, feet], [1, 1, tall]), p.color, o); put('ball', place([p.x, p.y, p.z + 0.03], [0.125, 0.125, 0.145]), p.skin || p.color, o);
+    };
+    for (const p of state.people) if (!((p.alpha ?? 1) < 1)) solid(p);
+    if (!seat) {
+      const f = (-ear.f * Math.PI) / 180, side = [Math.cos(f), Math.sin(f)]; solid(ear); put('band', place([ear.x, ear.y, ear.z + 0.05], [0.15, 0.15, 0.15], f), '#231629');
+      for (const s of [-1, 1]) put('ball', place([ear.x + side[0] * 0.14 * s, ear.y + side[1] * 0.14 * s, ear.z + 0.04], [0.045, 0.07, 0.08], f), '#231629');
+      const a = [ear.x - side[1] * 0.1, ear.y + side[0] * 0.1, ear.z + 0.02], b = [ear.x - side[1] * 0.2, ear.y + side[0] * 0.2, ear.z + 0.01]; put('cone', between(a, b, 0.035), ear.color);
+      const t = [ear.x - side[1] * 0.7, ear.y + side[0] * 0.7, ear.z]; put('tube', between(b, t, thin(t)), ear.color, { glow: 0.6 }); put('ball', place(t, [1, 1, 1].map(() => thin(t) * 5)), '#ffffff', { glow: 0.5 });
+    }
+    for (const l of state.lines) for (let i = 1; i < l.points.length; i++) put('tube', between(l.points[i - 1], l.points[i], thin(l.points[i]) * (l.width || 1)), l.color, { alpha: l.alpha ?? 1, glow: 0.8 });
+    for (const p of state.people) if ((p.alpha ?? 1) < 1) solid(p);
+    for (const p of [...state.people, ...(seat ? [] : [ear])]) {
+      const feet = p.z > 1.95 ? p.z - 1.55 : 0;
+      if (p.talking) put('drum', place([p.x, p.y, feet + 0.012], [0.62, 0.62, 0.004]), p.color, { alpha: 0.35, glow: 1 });
+      if (p.selected && !seat) { put('drum', place([p.x, p.y, feet + 0.02], [0.36, 0.36, 0.004]), state.ink, { alpha: 0.55, glow: 1 }); }
+    }
+  }
+  return {
+    cam, draw,
+    spin(dx, dy) { cam.yaw += dx * 0.008; cam.pitch = Math.min(1.5, Math.max(0.06, cam.pitch + dy * 0.006)); },
+    tilt(dy) { cam.look = Math.min(60, Math.max(-60, cam.look + dy * 0.15)); },
+    zoom(k) { cam.zoom = Math.min(6, Math.max(0.5, cam.zoom * k)); },
+    home() { Object.assign(cam, { yaw: -0.5, pitch: 0.62, zoom: 1, look: -4 }); },
+    /** The point under a pixel at height z, or null. */
+    level(x, y, z = 0) { return view && onLevel(view.eye, rayFrom(view.vp, view.eye, x, y, view.W, view.H), z); },
+    screen(p) { return view && toScreen(view.vp, p, view.W, view.H); },
+    /** Metres that one pixel covers at a point, for dragging up and down. */
+    scale(p) { return view ? (2 * Math.tan(view.fov / 2) * toScreen(view.vp, p, view.W, view.H).depth) / view.H : 0.01; },
+    size: () => view && { W: view.W, H: view.H },
+  };
+}
