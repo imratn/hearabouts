@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hearabouts</title>
-<meta name="claude:search" content="A multi-track spatial audio studio for headphones. A person records or uploads several voices, places them on a room's floor plan, arranges clips on a timeline, records or draws movement, and exports a stereo file that sounds like being in the room. It opens with a short two-voice demo scene. Also called a binaural audio editor, 3D audio or 8D audio maker.">
+<meta name="claude:search" content="A multi-track spatial audio studio for headphones. A person records voices or pastes a script, splits the story into scenes with their own rooms, places people on a floor plan, arranges clips on a timeline, records or draws movement, and exports a stereo file that sounds like being in the room. It opens with a short two-voice demo scene. Also called a binaural audio editor, 3D audio or 8D audio maker.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;500;700&display=swap">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#19131d);--ink:light-dark(#231629,#f6eef7);--soft:light-dark(#655a6a,#b9aabd);--line:light-dark(#d9d0dc,#43364a);--field:light-dark(#f5f0f6,#271d2d);--plum:#4a1942;--hot:light-dark(#c9330f,#ff7a5c);--onhot:light-dark(#fff,#24100b);--ear:light-dark(#1f4fd8,#8fb0ff)}
@@ -37,7 +37,9 @@ header button,header .file{background:transparent;color:#fff;border-color:#8d5f8
 header .main{background:#ff7a5c;color:#24100b;border-color:#ff7a5c}
 header .gap{flex:1}
 #work{display:grid;grid-template-columns:minmax(0,1fr) 330px}
-#map{padding:10px 16px 6px;display:grid;grid-template-rows:minmax(0,1fr) auto}
+#map{padding:10px 16px 6px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:6px}
+#scenes select{min-width:0;max-width:min(340px,48vw);font-weight:700}#scenes button:not(#sceneAdd){width:40px;padding:0;font-size:22px;line-height:1}
+#off{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:2px 0 6px;font-size:14px;color:var(--soft)}#off button{flex:none;min-height:32px;padding:0 10px;font-size:14px;color:var(--ink);display:flex;align-items:center;gap:6px}#off button::before{content:'';width:10px;height:10px;border-radius:50%;background:var(--c)}
 #stage{display:block;width:100%;height:100%;min-height:240px;touch-action:none;user-select:none;-webkit-user-select:none}
 #stage .grab{cursor:grab}#stage.draw{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
 #where{font-weight:700}#cue{font-size:17px;max-height:3em;overflow:hidden}#cue:empty{display:none}
@@ -45,7 +47,7 @@ header .gap{flex:1}
 </style>
 <header>
   <h1 hidden>Hearabouts</h1>
-  <input id="name" type="text" maxlength="80" aria-label="Scene name" autocomplete="off">
+  <input id="name" type="text" maxlength="80" aria-label="Story name" autocomplete="off">
   <span class="gap"></span>
   <button id="undo">Undo</button><button id="redo">Redo</button>
   <button id="script">Script</button><button id="new">New</button><label class="file">Open<input id="open" type="file" accept=".json,application/json"></label><button id="saveP">Save project</button>
@@ -53,8 +55,9 @@ header .gap{flex:1}
 </header>
 <div id="work">
 <section id="map" aria-label="Room">
+  <div id="scenes" class="row"><button id="sceneBack" aria-label="Previous scene">‹</button><select id="scenePick" aria-label="Scene"></select><button id="sceneOn" aria-label="Next scene">›</button><button id="sceneAdd">Add a scene</button><label class="row quiet"><input type="checkbox" id="playOn" checked>Play on into the next scene</label></div>
   <svg id="stage" role="group" aria-label="Floor plan. Select a voice or yourself, then use the arrow keys to move."></svg>
-  <div><p id="cue"></p><p id="where"></p><p id="msg" role="status" class="quiet"></p></div>
+  <div><div id="off" role="group" aria-label="People offstage" hidden></div><p id="cue"></p><div id="say"><p id="where"></p><p id="msg" role="status" class="quiet"></p></div></div>
 </section>
 <style>
 #side{background:var(--field);padding:12px 16px 20px;overflow-y:auto}
@@ -70,7 +73,7 @@ header .gap{flex:1}
 hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 </style>
 <aside id="side" aria-label="Settings">
-  <div id="tabs" role="tablist"><button role="tab" data-tab="voice">Voice</button><button role="tab" data-tab="clip">Clip</button><button role="tab" data-tab="ear">You</button><button role="tab" data-tab="room">Room</button></div>
+  <div id="tabs" role="tablist"><button role="tab" data-tab="voice">Voice</button><button role="tab" data-tab="clip">Clip</button><button role="tab" data-tab="ear">You</button><button role="tab" data-tab="room">Scene</button></div>
 
   <section data-panel="voice">
     <button id="rec" class="main">Record this voice</button>
@@ -84,7 +87,10 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
     <div id="colors" role="group" aria-label="Colour"></div>
     <label class="f"><span>Loudness <output id="tGainO"></output></span><input id="tGain" type="range" min="0" max="3" step="0.05"></label>
     <label class="f"><span>Height <output id="tZO"></output></span><input id="tZ" type="range" min="0.1" max="6" step="0.05"></label>
-    <button id="tDel">Remove this voice</button>
+    <hr><h2>In the room</h2><p id="stays" class="quiet"></p>
+    <div class="two"><button id="arrive">Arrives now</button><button id="depart">Leaves now</button></div>
+    <div class="row"><button id="always">Always there</button><button id="follow">Follow the script</button></div>
+    <hr><button id="tDel">Remove from this scene</button>
   </section>
 
   <section data-panel="clip">
@@ -109,7 +115,10 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
   </section>
 
   <section data-panel="room">
-    <select id="preset" aria-label="Room type"></select>
+    <label class="f">Scene name<input id="sName" type="text" maxlength="80" autocomplete="off"></label>
+    <p id="setting" class="quiet" hidden></p>
+    <div class="two"><button id="sceneSplit">Split here</button><button id="sceneJoin">Join to next</button></div><button id="sceneDel">Delete this scene</button><hr>
+    <select id="preset" aria-label="Room type"></select><select id="sameRoom" aria-label="Copy a room"></select>
     <label class="f"><span>Width <output id="wO"></output></span><input id="w" type="range" min="2" max="40" step="0.5"></label>
     <label class="f"><span>Depth <output id="dO"></output></span><input id="d" type="range" min="2" max="30" step="0.5"></label>
     <label class="f"><span>Ceiling height <output id="hO"></output></span><input id="h" type="range" min="2" max="16" step="0.1"></label>
@@ -139,12 +148,12 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 .cl.sel{outline:3px solid var(--ink);outline-offset:0}.cl canvas{position:absolute;inset:0;width:100%;height:100%}
 .cl u{position:absolute;top:0;bottom:0;width:10px;background:#0004;cursor:ew-resize;text-decoration:none;touch-action:none}.cl u:first-of-type{left:0}.cl u:last-of-type{right:0}
 @media (pointer:coarse){.cl u{width:18px}.hd button{min-height:30px}}
+.st{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--c) 16%,transparent)}.st s{position:absolute;top:0;bottom:0;width:9px;cursor:ew-resize;touch-action:none;background:var(--c);opacity:.35}.st s:hover{opacity:1}.st s:first-child{left:0}.st s:last-child{right:0}
 .ky{position:absolute;bottom:3px;width:20px;height:18px;margin-left:-10px;min-height:0;padding:0;border:0;background:none;cursor:ew-resize;touch-action:none}.ky::after{content:'';position:absolute;left:5px;top:4px;width:10px;height:10px;transform:rotate(45deg);background:var(--bg);border:2px solid var(--c)}.ky.sel::after{background:var(--c)}
 .you .ky{bottom:8px}
 #ph{position:absolute;top:0;bottom:0;left:0;width:2px;background:var(--hot);z-index:2;pointer-events:none}
-#addT{margin:8px 16px}
-@media(min-width:861px){html,body{height:100%}body{display:grid;grid-template-rows:auto minmax(0,1fr) auto}#work{min-height:0}#map,#side{min-height:0}#tl{max-height:min(38vh,320px)}}
-@media(max-width:860px){body{display:flex;flex-direction:column}#work{display:contents}#map{order:1}#dock{order:2}#side{order:3;border-top:1px solid var(--line)}#map{padding-inline:12px}#stage{height:clamp(260px,76vw,46vh)}#tl{--head:118px}.hd{padding-left:8px}}
+@media(min-width:861px){html,body{height:100%}body{display:grid;grid-template-rows:auto minmax(0,1fr) auto}#work{min-height:0}#map,#side{min-height:0}#tl{max-height:min(32vh,270px)}#say{display:flex;gap:4px 16px;flex-wrap:wrap;align-items:baseline}}
+@media(max-width:860px){body{display:flex;flex-direction:column}#work{display:contents}#map{order:1}#dock{order:2}#side{order:3;border-top:1px solid var(--line)}#map{padding-inline:12px}#stage{height:clamp(260px,76vw,46vh)}#sceneAdd{order:9}#tl{--head:118px}.hd{padding-left:8px}}
 </style>
 <section id="dock" aria-label="Timeline">
   <div id="bar">
@@ -154,10 +163,11 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
     <label class="row quiet">Zoom<input id="zoom" type="range" min="8" max="160" step="1"></label>
   </div>
   <div id="tl"><div id="in"><div id="rows"></div><div id="ph"></div></div></div>
-  <button id="addT">Add a voice</button>
+  <div class="row" style="margin:8px 16px"><button id="addT">Add a voice</button><select id="bring" aria-label="Bring someone from the cast into this scene"></select></div>
 </section>
 <style>
 dialog{border:0;padding:0;border-radius:14px;width:min(1080px,calc(100vw - 24px));height:min(760px,calc(100dvh - 24px));max-width:none;max-height:none;background:var(--bg);color:var(--ink);overflow:hidden}
+#ex{width:min(420px,calc(100vw - 24px));height:auto;padding:20px;gap:10px}#ex h2{font-size:20px;margin-bottom:4px}
 dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#1a0b18d9}
 #scTop{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px;background:var(--plum);color:#fff}#scTop h2{font-size:20px;margin-right:auto}#scTop button{background:transparent;color:#fff;border-color:#8d5f85}#scTop select{background:var(--plum);color:#fff;border-color:#8d5f85;max-width:190px}
 #scPaste{padding:16px;display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;gap:12px;flex:1;min-height:0}
@@ -177,23 +187,24 @@ dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#1a0
 @media(max-width:760px){#scRead{grid-template-columns:minmax(0,1fr)}#scList{display:none}#scWords{padding:16px}#scBar{padding:12px 16px}}
 </style>
 <dialog id="sc" aria-labelledby="scH">
-  <div id="scTop"><h2 id="scH">Script</h2><span id="scCount"></span><select id="scWho" aria-label="Whose lines to record"></select><button id="scNew">New script</button><button id="scClose">Close</button></div>
+  <div id="scTop"><h2 id="scH">Script</h2><span id="scCount"></span><select id="scScene" aria-label="Scene"></select><select id="scWho" aria-label="Whose lines to record"></select><button id="scNew">New script</button><button id="scClose">Close</button></div>
   <section id="scPaste">
     <p>Paste a play, a dialogue or a page of a story. Put a name before each speech, such as <b>Ada: Hello</b>. Anything in brackets becomes a note for the actor.</p>
     <textarea id="scText" aria-label="Script text" spellcheck="false"></textarea>
     <div><label class="c"><input type="checkbox" id="scNarr" checked>Give text without a name to a narrator</label><p id="scFound" role="status"></p></div>
-    <div class="row"><button id="scMake" class="main">Create the voices</button><button id="scSample">Use a sample</button><button id="scBack">Back to my lines</button><span class="quiet">This starts a new scene. Undo brings the current one back.</span></div>
+    <div class="row"><button id="scMake" class="main">Create the voices</button><button id="scSample">Use a sample</button><button id="scBack">Back to my lines</button><span class="quiet">This starts a new story. Undo brings the current one back.</span></div>
   </section>
   <section id="scRead" hidden>
     <ol id="scList" aria-label="All lines"></ol>
     <div id="scMain">
       <div id="scWords"><p id="scPrev"></p><p id="scName"></p><p id="scNote"></p><p id="scLine"></p><p id="scAfter"></p></div>
       <div id="scBar"><div id="scLevel" class="lvl" aria-hidden="true" hidden><b></b></div>
-        <div class="row"><button id="scRec" class="main">Record</button><button id="scHear">Hear this take</button><button id="scBackL">Previous</button><button id="scNextL">Next</button><label class="c quiet"><input type="checkbox" id="scAuto" checked>Move on after a good take</label></div>
+        <div class="row"><button id="scRec" class="main">Record</button><button id="scHear">Hear this take</button><button id="scBackL">Previous</button><button id="scNextL">Next</button><button id="scCut">Start a new scene here</button><label class="c quiet"><input type="checkbox" id="scAuto" checked>Move on after a good take</label></div>
         <p id="scMsg" role="status" class="quiet" style="min-height:1.4em"></p></div>
     </div>
   </section>
 </dialog>
+<dialog id="ex" aria-labelledby="exH"><h2 id="exH">Export audio</h2><button id="exAll" class="main">Whole story, one file</button><button id="exParts">Whole story, one file per scene</button><button id="exScene">This scene only</button><button id="exNo">Cancel</button></dialog>
 <script type="module" src="app.js"></script>
 </body>
 </html>
