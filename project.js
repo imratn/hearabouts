@@ -30,7 +30,7 @@ export const newPerson = (i, name = `Voice ${i + 1}`) => ({ id: uid(), name, col
 export const newPart = (id, x = 2, y = 2) => ({ id, x, y, z: 1.6, f: 0, keys: [], clips: [], stays: null, here: null });
 export const newScene = (name = 'Scene 1', preset = 'living') => {
   const room = roomOf(preset);
-  return { id: uid(), name, setting: '', preset, room, ear: { x: room.w / 2, y: room.d * 0.4, z: 1.6, f: 0, keys: [] }, tracks: [], script: null };
+  return { id: uid(), name, setting: '', preset, room, ear: { x: room.w / 2, y: room.d * 0.4, z: 1.6, f: 0, keys: [] }, tracks: [], script: null, places: [] };
 };
 
 /** Lets a part be asked for its person's name, colour and mixer settings, which are stored once, in the cast. */
@@ -195,15 +195,28 @@ export function splitDirections(text) {
   return { text: tidyText(spoken).replace(/^[.,;:]\s+/, '').replace(/\s+([.,;:!?])/g, '$1'), note: notes.filter(Boolean).join(' · ') };
 }
 
+/** A speech in order: words to say, and directions with the place in the words where each one falls. */
+export function splitSpeech(raw) {
+  let text = ''; const cues = [], parts = [];
+  for (const m of raw.matchAll(/\[([^\]]*)\]|\(([^)]*)\)|([^[(]+|[[(])/g)) {
+    if (m[3] === undefined) { const t = tidyText(m[1] ?? m[2]); if (t) { cues.push({ text: t, at: text.length }); parts.push({ do: t }); } continue; }
+    let t = tidyText(m[3]).replace(/\s+([.,;:!?])/g, '$1'); if (!text) t = t.replace(/^[.,;:]\s*/, '');
+    if (!/[\p{L}\p{N}]/u.test(t)) { if (text && /^[.,;:!?'"’”]+$/.test(t)) text += t; continue; }
+    text += (text && !/^[.,;:!?]/.test(t) ? ' ' : '') + t; parts.push({ say: t });
+  }
+  return { text, cues, parts };
+}
+
 /**
  * Reads a script into scenes of spoken lines. Understands:
  *   NORA: Hello.          Nora: Hello.          NORA. Hello.
  *   NORA.                 (name on its own line, as Project Gutenberg prints plays)
  *   Hello.
  * Act, scene and chapter headings start a new scene. Directions in [brackets] or (brackets)
- * become notes, and say who comes and goes. Any other text goes to a narrator.
+ * become cues for movement, and say who comes and goes. With `aloud`, a narrator reads them too.
+ * Any other text goes to a narrator.
  */
-export function parseScript(source, { narrator = true } = {}) {
+export function parseScript(source, { narrator = true, aloud = false } = {}) {
   const names = new Map(), heads = ['', '', '']; let pending = [], scene = { name: '', setting: '', lines: [] }; const scenes = [scene];
   let text = String(source).replace(/\r\n?/g, '\n');
   text = text.replace(/^[\s\S]*?\*\*\* ?START OF TH[^\n]*\*\*\*/i, '').replace(/\*\*\* ?END OF TH[\s\S]*$/i, ''); // Project Gutenberg's own notices
@@ -217,9 +230,15 @@ export function parseScript(source, { narrator = true } = {}) {
     scene.name = heads.filter(Boolean).join(', '); scene.setting = ''; pending = [];
   };
   const speak = (who, raw, marked = true) => {
-    const { text: said, note: inside } = splitDirections(raw);
-    if (!/[\p{L}\p{N}]/u.test(said)) { if (inside) pending.push(inside); return; }
-    scene.lines.push({ who: cast(who), text: said, note: [...pending, inside].filter(Boolean).join(' · '), before: pending, inside, marked }); pending = [];
+    const { text: said, cues, parts } = splitSpeech(raw), inside = cues.map(c => c.text).join(' · ');
+    if (!said) { if (inside) pending.push(inside); return; }
+    const name = cast(who), note = [...pending, inside].filter(Boolean).join(' · ');
+    if (!aloud) scene.lines.push({ who: name, text: said, note, before: pending, inside, marked, cues: [...pending.map(t => ({ text: t, at: 0 })), ...cues.map(c => ({ ...c, by: name }))] });
+    else {
+      const read = (t, by) => scene.lines.push({ who: cast('Narrator'), text: t, note: '', before: [], inside: t, by, marked, cues: [{ text: t, at: 0, by, aloud: true }] });
+      pending.forEach(t => read(t, null)); for (const x of parts) if (x.do) read(x.do, name); else scene.lines.push({ who: name, text: x.say, note: '', before: [], inside: '', marked, cues: [] });
+    }
+    pending = [];
   };
   const N = "\\p{L}[\\p{L}\\p{M}\\d.'’ -]{0,38}";
   const own = new RegExp(`^(${N}?)\\s*(?:\\(([^)]*)\\)|\\[([^\\]]*)\\])?\\s*[.:]?$`, 'u');
@@ -271,7 +290,7 @@ export function staysOf(lines, cast) {
   const all = new Map(cast.map(c => [c, []])), open = new Map(), last = new Map();
   const enter = (c, i) => { last.set(c, i); if (!open.has(c)) open.set(c, i); }, leave = (c, i) => { if (open.has(c)) { const a = open.get(c); open.delete(c); if (i >= a) all.get(c).push([a, i]); } };
   lines.forEach((l, i) => {
-    const before = comings((l.before || []).join('. '), cast), inside = comings(l.inside || '', cast, l.who);
+    const before = comings((l.before || []).join('. '), cast), inside = comings(l.inside || '', cast, l.by === undefined ? l.who : l.by);
     before.out.forEach(c => leave(c, i - 1)); before.in.forEach(c => enter(c, i)); inside.in.forEach(c => enter(c, i)); enter(l.who, i); inside.out.forEach(c => leave(c, i));
   });
   for (const [c, a] of open) all.get(c).push([a, last.get(c)]); // no exit given: gone after their last line or mention
@@ -308,12 +327,59 @@ export function storyFromScript(parsed, name = 'Untitled story') {
     if (same) { scene.preset = before.preset; scene.room = { ...before.room }; scene.ear = { ...before.ear, keys: [] }; }
     scene.setting = s.setting.slice(0, 1000);
     const stays = staysOf(s.lines, parsed.cast), spot = seat(scene, stays), lines = s.lines.map(l => ({ id: uid(), track: idOf(l.who), text: l.text.slice(0, 4000), note: l.note.slice(0, 1000), clip: null }));
-    scene.script = { lines };
+    scene.script = { lines, cues: s.lines.flatMap((l, i) => l.cues.flatMap(c => sentences(c.text).map(t => ({ id: uid(), line: lines[i].id, at: Math.min(c.at, lines[i].text.length), text: t.slice(0, 1000), by: c.by ? idOf(c.by) : null, aloud: !!c.aloud, done: false })))) };
     scene.tracks = [...stays].map(([c, runs]) => ({ ...newPart(idOf(c), ...spot(c)), stays: runs.map(([a, b]) => ({ from: lines[a].id, to: lines[b].id })) }));
     story.scenes.push(scene);
   }
   return story.scenes.length ? link(story) : newStory();
 }
+
+// ---------- Directions as movement ----------
+const sentences = t => (t.length > 1000 ? t.slice(0, 1000) : t).split(/(?<=[.!?])\s+(?=[\p{Lu}])/u).map(x => x.trim()).filter(Boolean);
+const MOVE = /\b(goes|going|go|moves?|moving|walks?|walking|runs?|running|crosse?s?|crossing|steps?|stepping|approach(?:es|ing)?|follow(?:s|ing)?|rush(?:es|ing)?|hurr(?:ies|ying)|draws? (?:near|closer)|sits?|sitting|jumps?|dances?|dancing|comes?|coming|returns?|returning|springs?|creeps?|wanders?|turns? to)\b/i;
+const THING = 'doors?|doorway|windows?|stove|fire|fireplace|hearth|tables?|sofa|couch|piano|chairs?|armchair|rocking[- ]chair|hall|stairs?|staircase|bed|desk|tree|gate|bench|counter|cupboard|bookcase|shelf|mirror|lamp|wall|corner|balcony|porch|room|study|kitchen';
+const PLACE = new RegExp(`\\b(?:to|towards?|near|beside|by|at|on|into|behind|over to|up to)\\s+((?:the|a|an|his|her|their|its|[\\p{L}]+['’]s)\\s+(?:[\\p{L}'’-]+\\s+){0,2}?(?:${THING}))\\b`, 'iu');
+/**
+ * What a direction asks for: who moves, and towards whom or what.
+ * kind is 'person', 'place', 'move' (somewhere unsaid), 'arrives', 'leaves', or 'note' for everything else.
+ * `partner` is whoever they are talking to, for "goes up to her".
+ */
+export function readCue(text, cast, by = null, partner = null) {
+  const low = ` ${text.toLowerCase().replace(/[.,;:!?]/g, ' ')} `, seen = cast.map(c => ({ c, at: low.indexOf(` ${c.toLowerCase().replace(/\./g, '')} `) })).filter(x => x.at >= 0).sort((a, b) => a.at - b.at);
+  const verb = text.search(MOVE), before = seen.filter(x => verb < 0 || x.at <= verb), who = before.length ? before.at(-1).c : by || seen[0]?.c || null, moved = comings(text, cast, who);
+  const place = text.match(PLACE)?.[1].replace(/^(the|a|an)\s+/i, '').toLowerCase();
+  if (moved.out.includes(who)) return { who, kind: 'leaves', place }; if (moved.in.length && (!who || moved.in.includes(who))) return { who: who || moved.in[0], kind: 'arrives' };
+  if (verb < 0) return { who, kind: 'note' };
+  const after = seen.find(x => x.at > verb && x.c !== who), near = /\b(?:to|towards?|near|beside|closer to|after|following|follows|follow|approach\w*|behind|with)\s+(?:him|her|them)\b(?!\s+[\p{L}'’-]*\s*(?:own|head|hand|face|eyes?|arms?|feet|hair|room|work|chair|coat|purse|hat))/iu.test(text) && !/\b(?:to|towards?|near|into|on|at)\s+(?:her|his)\s+(?!(?:and|with|then|as|while|by|again|but|in|from|at|\w+ly)\b)[\p{L}]/iu.test(text);
+  if (after && !place) return { who, kind: 'person', target: after.c };
+  if (place) return { who, kind: 'place', place };
+  if (near && partner && partner !== who) return { who, kind: 'person', target: partner };
+  return { who, kind: 'move' };
+}
+/** Every cue in a scene, in order, with its time (null until its line has a recording) and what it asks for. */
+export function cueList(scene) {
+  const cues = scene.script?.cues; if (!cues?.length) return [];
+  const names = new Map(scene.tracks.map(t => [t.id, t.name])), cast = [...names.values()].filter(n => n !== 'Narrator'), idOf = n => scene.tracks.find(t => t.name === n)?.id ?? null, lines = scene.script.lines, times = lineTimes(scene), index = new Map(lines.map((l, i) => [l.id, i]));
+  let subject = null, key = '', nth = 0;
+  return cues.filter(c => index.has(c.line)).map(c => {
+    const i = index.get(c.line), l = lines[i], k = `${c.line}:${c.at}`; nth = k === key ? nth + 1 : 0; key = k;
+    const by = names.get(c.by) || (/^(she|he|they)\b/i.test(c.text) ? subject : null);
+    let partner = null; for (let d = 1; d < 12 && !partner; d++) for (const x of [lines[i - d], lines[i + d]]) { const n = x && names.get(x.track); if (n && n !== 'Narrator' && n !== by) { partner = n; break; } }
+    const r = readCue(c.text, cast, by, partner); subject = r.who || subject;
+    const t = times[i] && (c.at || c.aloud ? times[i][0] + (times[i][1] - times[i][0]) * Math.min(1, c.at / Math.max(1, l.text.length)) : Math.max(0, times[i - 1] && times[i][0] - times[i - 1][1] < 5 ? times[i - 1][1] : times[i][0] - 0.4));
+    return { cue: c, t: t === null ? null : t + nth * 0.8, kind: r.kind, who: c.who ?? idOf(r.who), target: idOf(r.target), place: r.place || null };
+  });
+}
+export const isMove = k => k === 'person' || k === 'place' || k === 'move';
+/** Walks someone to a spot from time t. Where they simply stood still afterwards, they now stand at the new spot. */
+export function walkTo(who, t, spot, speed = 1.1) {
+  const from = poseAt(who, t), far = Math.hypot(spot.x - from.x, spot.y - from.y); if (far < 0.05) return 0;
+  const secs = Math.max(0.6, far / speed), end = t + secs, still = k => Math.hypot(k.x - from.x, k.y - from.y) < 0.05, later = who.keys.filter(k => k.t > end + 0.01);
+  for (const k of later) { if (!still(k)) break; k.x = spot.x; k.y = spot.y; }
+  who.keys = [...who.keys.filter(k => k.t < t - 0.01), { t, ...from }, { t: end, x: spot.x, y: spot.y, f: from.f }, ...later]; return secs;
+}
+/** A place to stand within easy talking distance of someone, on the near side. */
+export function beside(from, to, gap = 0.8) { const d = Math.hypot(from.x - to.x, from.y - to.y) || 1; return d <= gap ? { x: from.x, y: from.y } : { x: to.x + ((from.x - to.x) / d) * gap, y: to.y + ((from.y - to.y) / d) * gap }; }
 
 // ---------- Who is in the room ----------
 const lineTimes = scene => { const clips = new Map(scene.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); return scene.script.lines.map(l => { const c = clips.get(l.clip); return c ? [c.start, clipEnd(c)] : null; }); };
@@ -375,7 +441,8 @@ export function splitScene(story, i, { t = null, line = null }) {
     }
     if (stays || q.clips.length || speaks.has(p.id) || (!p.stays && !p.here)) b.tracks.push(q);
   }
-  if (a.script) { a.script = { lines: said.slice(0, line) }; if (tail.length) b.script = { lines: tail }; }
+  if (a.script) { const mine = new Set(said.slice(0, line).map(l => l.id)), cues = a.script.cues || []; a.script = { lines: said.slice(0, line), cues: cues.filter(c => mine.has(c.line)) }; if (tail.length) b.script = { lines: tail, cues: cues.filter(c => !mine.has(c.line)) }; }
+  b.places = (a.places || []).map(x => ({ ...x }));
   a.tracks = a.tracks.filter(p => p.clips.length || !p.stays || p.stays.length);
   story.scenes.splice(i + 1, 0, b); link(story); return true;
 }
@@ -399,7 +466,7 @@ export function joinScene(story, i, gap = 0.6) {
     if (p.stays && q.stays && !p.here && !q.here) p.stays.push(...q.stays); else p.here = pack([...whenA.get(p.id).map(r => ({ a: r.a, b: Math.min(r.b, off) })), ...runs(whenB.get(q.id))]);
   }
   for (const p of a.tracks) if (!p.here && !p.stays && !b.tracks.some(q => q.id === p.id)) p.here = [{ a: 0, b: off }];
-  if (b.script) a.script = { lines: [...(a.script?.lines ?? []), ...b.script.lines] };
+  if (b.script) a.script = { lines: [...(a.script?.lines ?? []), ...b.script.lines], cues: [...(a.script?.cues ?? []), ...(b.script.cues ?? [])] };
   story.scenes.splice(i + 1, 1); link(story); return true;
 }
 
@@ -469,11 +536,16 @@ export function clean(raw, lengths) {
       }),
     }));
     const there = new Set(tracks.map(t => t.id)), lines = said.filter(l => there.has(l.track)).map(l => ({ ...l, clip: ids.get(l.clip) ?? null }));
+    const kept = new Set(lines.map(l => l.id));
+    // Scripts saved before cues existed had only a note on each line.
+    const cues = Array.isArray(s.script?.cues) ? list(s.script.cues, 40000).filter(c => kept.has(lineIds.get(c.line)) && typeof c.text === 'string').map(c => ({ id: uid(), line: lineIds.get(c.line), at: num(c.at, 0, 4000, 0), text: c.text.slice(0, 1000), by: people.get(c.by) ?? null, ...(people.has(c.who) ? { who: people.get(c.who) } : {}), aloud: !!c.aloud, done: !!c.done }))
+      : lines.flatMap(l => l.note.split(' · ').flatMap(sentences).map(t => ({ id: uid(), line: l.id, at: 0, text: t, by: l.track, aloud: false, done: false })));
     return {
+      places: list(s.places, 100).filter(x => typeof x.name === 'string').map(x => ({ name: x.name.slice(0, 60), x: num(x.x, 0, 100, 1), y: num(x.y, 0, 100, 1) })),
       id: uid(), name: text(s.name, `Scene ${n + 1}`), setting: text(s.setting, '', 1000), preset: Object.hasOwn(PRESETS, s.preset) ? s.preset : 'custom',
       room: { open: !!r.open, w: num(r.w, 2, 40, base.w), d: num(r.d, 2, 30, base.d), h: num(r.h, 2, 16, base.h),
         walls: mat(r.walls, 'plaster'), floor: mat(r.floor, 'wood'), ceiling: mat(r.ceiling, 'plaster'), furnish: num(r.furnish, 0, 1, 0.5) },
-      ear: who(s.ear), tracks, script: lines.length ? { lines } : null,
+      ear: who(s.ear), tracks, script: lines.length ? { lines, cues } : null,
     };
   });
   return link({ format: 'hearabouts', version: 2, name: text(raw.name, 'Untitled story'), volume: num(raw.volume, 0, 3, 1.5), detail: ['auto', 'full', 'light'].includes(raw.detail) ? raw.detail : 'auto', cast, scenes: scenes.length ? scenes : [newScene()] });

@@ -1,5 +1,7 @@
 import { MATERIALS, acoustics, bearing, createSpace, paths } from './engine.js';
 import * as M from './project.js';
+import * as X from './match.js';
+import { durations, gather } from './files.js';
 import { zip } from './zip.js';
 
 const $ = id => document.getElementById(id);
@@ -14,7 +16,7 @@ const DARK = '#231629', BLUE = '#1b45c2';
 let S = M.newStory(), cur = 0, openAt = 0;       // the whole story, and which scene is open
 const P = {};                        // the open scene and the story's settings, read and written as one thing
 for (const k of ['name', 'volume', 'detail']) Object.defineProperty(P, k, { get: () => S[k], set: v => { S[k] = v; } });
-for (const k of ['room', 'preset', 'ear', 'tracks', 'script']) Object.defineProperty(P, k, { get: () => S.scenes[cur][k], set: v => { S.scenes[cur][k] = v; } });
+for (const k of ['room', 'preset', 'ear', 'tracks', 'script', 'places']) Object.defineProperty(P, k, { get: () => S.scenes[cur][k], set: v => { S.scenes[cur][k] = v; } });
 const bank = new Map();              // sound id -> { name, buffer, peaks }, only for scenes near the open one
 const lens = new Map();              // sound id -> seconds, for every sound in the story
 const kept = new Set();              // sounds safely stored in the browser, so they can leave memory
@@ -43,6 +45,7 @@ const newPart = (person, x, y) => { const t = M.newPart(person.id, x, y); P.trac
 
 /** Opens another scene. Its sounds are read in, and those of far-off scenes are let go. */
 async function openScene(i, { quiet = false } = {}) {
+  cueSel = null; if (aim) setAim(null);
   if (i < 0 || i >= S.scenes.length || recording) return;
   if (playing) halt(0);
   cur = openAt = i; pos = 0; pickWho(); at1 = 0; autosave(); $('tl').scrollTop = 0;
@@ -87,8 +90,9 @@ function hold(id, name, x) {
   const buffer = new AudioBuffer({ length: x.length, numberOfChannels: 1, sampleRate: M.RATE }); buffer.copyToChannel(x, 0);
   bank.set(id, { name, buffer, peaks: M.peaksOf(x, Math.ceil(buffer.duration * 100)) }); lens.set(id, buffer.duration);
 }
-function addSound(name, x, id = M.uid()) {
-  hold(id, name, x); const pcm = Int16Array.from(x, v => clamp(v, -1, 1) * 32767);
+function addSound(name, x, id = M.uid(), near = true) {
+  if (near || !db) hold(id, name, x); else lens.set(id, x.length / M.RATE);
+  const pcm = Int16Array.from(x, v => clamp(v, -1, 1) * 32767);
   idb('readwrite', t => { t.objectStore('sound').put({ name, pcm }, id); t.objectStore('info').put({ seconds: x.length / M.RATE }, id); }).then(() => kept.add(id)).catch(() => {});
   return id;
 }
@@ -207,7 +211,7 @@ function draw() {
   const e = pose('ear', t), [ex, ey] = px(e);
   const line = w => `M${w.keys.map(k => px(k).map(n => n.toFixed(1)).join(' ')).join('L')}`;
   let html = `<rect x="${x0}" y="${y0}" width="${r.w * s}" height="${r.d * s}" fill="${FLOOR[r.floor]}" stroke="${r.open ? 'none' : FLOOR[r.walls]}" stroke-width="16" paint-order="stroke"/>
-    ${r.open ? '' : `<rect x="${x0}" y="${y0}" width="${r.w * s}" height="${r.d * s}" fill="none" stroke="${DARK}" stroke-width="2"/>`}<path d="${grid}" stroke="${DARK}" stroke-opacity=".13"/>`;
+    ${r.open ? '' : `<rect x="${x0}" y="${y0}" width="${r.w * s}" height="${r.d * s}" fill="none" stroke="${DARK}" stroke-width="2"/>`}<path d="${grid}" stroke="${DARK}" stroke-opacity=".13"/>${(P.places || []).map(q => { const [x, y] = px(q); return `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" rx="3" fill="#fff" fill-opacity=".8" stroke="${DARK}" stroke-width="1.5"/><text x="${x}" y="${y + 22}" text-anchor="middle" fill="${DARK}" fill-opacity=".8">${esc(q.name)}</text>`; }).join('')}`;
   if (sel.who !== 'ear' && track(sel.who)) {
     const v = pose(sel.who, t), [vx, vy] = px(v); let b = '';
     if (!r.open) for (const [ax, w] of [['x', 0], ['x', r.w], ['y', 0], ['y', r.d]]) {
@@ -240,6 +244,11 @@ function draw() {
 }
 $('stage').addEventListener('pointerdown', e => {
   const p = at(e);
+  if (aim) {
+    const { cue: c, place: named } = aim; e.preventDefault(); const spot = { x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) };
+    if (named) { P.places = [...P.places.filter(q => q.name !== named), { name: named, ...spot }]; act(c, M.beside(M.poseAt(track(c.who), c.t), spot, 0.4), `The ${named} is on the map now, and ${track(c.who).name} walks to it.`); } else act(c, spot);
+    nextCueSoon(); return;
+  }
   if (drawing) { stroke = [{ x: clamp(p.x, 0.2, P.room.w - 0.2), y: clamp(p.y, 0.2, P.room.d - 0.2) }]; $('stage').setPointerCapture(e.pointerId); e.preventDefault(); return; }
   const g = e.target.closest('[data-drag]'); if (!g) return;
   const what = g.dataset.drag, id = what === 'turn' ? 'ear' : what, w = pose(id, now());
@@ -288,7 +297,7 @@ function rows() {
   const T = span(), w = T * pps, step = [1, 2, 5, 10, 20, 30, 60].find(s => s * pps >= 56) || 60; let ticks = '';
   for (let t = 0; t < T; t += step) ticks += `<i style="left:${t * pps}px">${t >= 60 ? `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}` : `${t} s`}</i>`;
   const keys = (w2, id, c) => w2.keys.map((k, i) => `<button class="ky ${sel.key && sel.key.id === id && sel.key.i === i ? 'sel' : ''}" data-key="${i}" data-of="${id}" style="left:${k.t * pps}px;--c:${c}" aria-label="Movement point at ${k.t.toFixed(1)} seconds"></button>`).join('');
-  $('rows').innerHTML = `<div class="tr rule"><div class="hd" style="cursor:default"></div><div class="ln" id="ruler" style="width:${w}px;flex:none">${ticks}</div></div>`
+  $('rows').innerHTML = `<div class="tr rule"><div class="hd" style="cursor:default"></div><div class="ln" id="ruler" style="width:${w}px;flex:none">${ticks}${M.cueList(S.scenes[cur]).filter(c => wants(c) && c.t !== null).map(c => `<button class="qm ${c.cue.done ? 'done' : ''}" data-cue="${c.cue.id}" style="left:${c.t * pps}px" aria-label="Movement: ${esc(c.cue.text)}"></button>`).join('')}</div></div>`
     + P.tracks.map(t => `<div class="tr"><div class="hd ${sel.who === t.id ? 'sel' : ''}" data-who="${t.id}" style="border-left-color:${COLORS[t.color]}"><b>${esc(t.name)}</b><span><button data-mute="${t.id}" aria-pressed="${t.mute}">Mute</button><button data-solo="${t.id}" aria-pressed="${t.solo}">Solo</button></span></div>
       <div class="ln" data-lane="${t.id}" style="width:${w}px;flex:none">${(when.get(t.id) || []).map((h, i) => `<div class="st" data-stay="${i}" data-of="${t.id}" style="left:${h.a * pps}px;width:${(Math.min(h.b, T) - h.a) * pps}px;--c:${COLORS[t.color]}"><s data-side="a"></s><s data-side="b"></s></div>`).join('')}${t.clips.map(c => `<div class="cl ${sel.clip === c.id ? 'sel' : ''}" role="button" tabindex="0" data-clip="${c.id}" aria-label="${esc(bank.get(c.sound)?.name || 'Clip')}, starts at ${c.start.toFixed(1)} seconds" style="left:${c.start * pps}px;width:${Math.max(6, M.clipLength(c) * pps)}px;background:${COLORS[t.color]}"><canvas></canvas><u data-edge="start"></u><u data-edge="end"></u></div>`).join('')}${keys(t, t.id, COLORS[t.color])}</div></div>`).join('')
     + `<div class="tr you"><div class="hd ${sel.who === 'ear' ? 'sel' : ''}" data-who="ear" style="border-left-color:${BLUE}"><b>You</b></div><div class="ln" style="width:${w}px;flex:none">${keys(P.ear, 'ear', 'var(--ear)')}</div></div>`;
@@ -309,6 +318,7 @@ let td = null;
 const tAt = e => (e.clientX - $('in').getBoundingClientRect().left - headW()) / pps;
 $('tl').addEventListener('pointerdown', e => {
   const q = s => e.target.closest(s); if (e.button) return;
+  if (q('[data-cue]')) { e.preventDefault(); return pickCue(q('[data-cue]').dataset.cue); }
   if (q('#ruler')) { td = { kind: 'seek' }; seek(tAt(e)); }
   else if (q('[data-side]')) { const b = q('[data-stay]'), id = b.dataset.of; if (sel.who !== id) select(id); td = { kind: 'stay', id, i: +b.dataset.stay, side: q('[data-side]').dataset.side, runs: when.get(id).map(h => ({ ...h })) }; }
   else if (q('[data-key]')) { const b = q('[data-key]'), id = b.dataset.of, i = +b.dataset.key; select(id); sel.key = { id, i }; sel.clip = null; td = { kind: 'key', id, i, el: b }; rows(); td.el = document.querySelector(`[data-of="${id}"][data-key="${i}"]`); }
@@ -484,7 +494,7 @@ $('colors').innerHTML = COLORS.map((c, i) => `<button data-c="${i}" style="backg
 $('colors').onclick = e => { const c = e.target.dataset.c; if (c) { selTrack().color = +c; commit(); } };
 $('cTrack').onchange = e => { const [t, c] = clipOf(sel.clip); t.clips = t.clips.filter(x => x !== c); track(e.target.value).clips.push(c); sel.who = e.target.value; commit(); reschedule(); };
 $('tDel').onclick = () => {
-  const t = selTrack(), name = t.name; P.tracks = P.tracks.filter(x => x !== t); if (P.script) { P.script.lines = P.script.lines.filter(l => l.track !== t.id); if (!P.script.lines.length) P.script = null; }
+  const t = selTrack(), name = t.name; P.tracks = P.tracks.filter(x => x !== t); if (P.script) { P.script.lines = P.script.lines.filter(l => l.track !== t.id); const left = new Set(P.script.lines.map(l => l.id)); P.script.cues = (P.script.cues || []).filter(c => left.has(c.line) && c.who !== t.id); if (!P.script.lines.length) P.script = null; }
   M.tidyCast(S); sel = { who: P.tracks[0]?.id || 'ear', clip: null, key: null }; showTab(P.tracks.length ? 'voice' : 'ear'); commit(`${name} removed from this scene. Undo brings them back.`); reschedule();
 };
 // Coming and going
@@ -502,7 +512,7 @@ $('sceneJoin').onclick = async () => { if (playing) halt(0); await loadSounds(cu
 $('sceneDel').onclick = () => { if (S.scenes.length < 2) return; if (playing) halt(0); const n = S.scenes[cur].name; S.scenes.splice(cur, 1); M.tidyCast(S); scenesDo(cur, `${n} deleted. Undo brings it back.`); };
 $('sameRoom').onchange = e => { const from = S.scenes[+e.target.value]; e.target.value = ''; if (!from) return; useRoom({ ...from.room }, from.preset); say(`Using the room from ${from.name}.`); };
 function showTab(t) { tab = t; document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t)); document.querySelectorAll('[data-panel]').forEach(p => { p.hidden = p.dataset.panel !== t; }); }
-$('tabs').onclick = e => { const t = e.target.dataset.tab; if (!t) return; showTab(t); if (t === 'ear' && sel.who !== 'ear') { sel = { who: 'ear', clip: null, key: null }; refresh(true); } else if (t === 'voice' && sel.who === 'ear' && P.tracks[0]) { sel.who = P.tracks[0].id; refresh(true); } };
+$('tabs').onclick = e => { const t = e.target.dataset.tab; if (!t) return; showTab(t); if (t === 'ear' && sel.who !== 'ear') { sel = { who: 'ear', clip: null, key: null }; refresh(true); } else if (t === 'moves') refresh(true); else if (t === 'voice' && sel.who === 'ear' && P.tracks[0]) { sel.who = P.tracks[0].id; refresh(true); } };
 
 function refresh(full = false) {
   if (full) {
@@ -530,9 +540,11 @@ function refresh(full = false) {
   const rt = acoustics(P.room).rt[1]; $('echo').textContent = P.room.open ? 'No walls, so only the ground reflects sound.' : `Sound in this room takes ${rt.toFixed(rt < 1 ? 2 : 1)} seconds to die away.`;
   $('undo').disabled = !history.length; $('redo').disabled = !future.length;
   $('split').disabled = $('dup').disabled = false; $('dup').disabled = !c; $('del').disabled = !c && !sel.key; $('clearM').disabled = !whoOf(sel.who)?.keys.length;
-  if (full) { rows(); syncAudio(false); goals(); findCues(); }
+  if (full) { rows(); syncAudio(false); goals(); findCues(); drawMoves(); $('mvPlaces').innerHTML = P.places?.length ? `<span class="quiet">On the map:</span>${P.places.map(p => `<button data-place="${esc(p.name)}" aria-label="Remove ${esc(p.name)} from the map">${esc(p.name)} ×</button>`).join('')}` : ''; }
   draw(); frameUi();
 }
+/** Brings a moment into view on the timeline. */
+function showTime(t) { const tl = $('tl'), x = t * pps; if (x < tl.scrollLeft || x > tl.scrollLeft + tl.clientWidth - headW() - 60) tl.scrollLeft = Math.max(0, x - (tl.clientWidth - headW()) / 3); }
 let shown = -1, shownOff = null, cues = [];
 function findCues() { const all = new Map(P.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); cues = P.script ? P.script.lines.filter(l => all.has(l.clip)).map(l => [l, all.get(l.clip)]) : []; }
 function frameUi() {
@@ -557,6 +569,7 @@ $('off').onclick = e => { const id = e.target.dataset.off; if (id) select(id); }
 $('addT').onclick = () => addTrack(); $('bring').onchange = e => { const c = S.cast.find(x => x.id === e.target.value); e.target.value = ''; if (c) addTrack(c); }; $('zoom').value = pps; $('zoom').oninput = e => { pps = +e.target.value; rows(); frameUi(); };
 addEventListener('keydown', e => {
   if ($('sc').open) return scriptKeys(e);
+  if (e.key === 'Escape' && aim) { setAim(null); return say(''); }
   if (e.target.matches('input[type=text],select')) return; const cmd = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (cmd && k === 'z') { e.preventDefault(); $(e.shiftKey ? 'redo' : 'undo').click(); } else if (cmd && k === 'y') { e.preventDefault(); $('redo').click(); } else if (cmd) return;
   else if (k === ' ' && !e.target.matches('button:not(.ky),input[type=checkbox]')) { e.preventDefault(); toggle(); } else if (k === 's') splitHere(); else if (k === 'delete' || k === 'backspace') { e.preventDefault(); remove(); }
@@ -647,6 +660,50 @@ $('open').onchange = async e => {
 function blank(note) { if (playing) halt(0); S = M.newStory(); cur = 0; at1 = 0; pos = 0; sel = { who: P.tracks[0].id, clip: null, key: null }; showTab('voice'); warn([]); commit(note); syncAudio(); }
 $('new').onclick = () => blank('New story. Undo brings the last one back.');
 
+// ---------- Moves: acting out the directions ----------
+let cueAll = [], cueSel = null, aim = null; // aim: the next click on the map says where someone goes
+const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`, wants = c => M.isMove(c.kind);
+const placeNamed = n => P.places.find(p => p.name === n);
+/** Where a cue says to go, if that is already clear. */
+function spotFor(c) {
+  if (c.t === null || !track(c.who)) return null;
+  if (c.kind === 'person' && track(c.target)) return M.beside(M.poseAt(track(c.who), c.t), M.poseAt(track(c.target), c.t));
+  const p = c.kind === 'place' && placeNamed(c.place); return p ? M.beside(M.poseAt(track(c.who), c.t), p, 0.4) : null;
+}
+function setAim(a) { aim = a; $('stage').classList.toggle('draw', !!a); if (a) { if (drawing) setDraw(false); if (recMove) setRecMove(false); say(a.place ? `Click where the ${a.place} is.` : `Click where ${track(a.cue.who).name} goes.`); } }
+function act(c, spot, note) {
+  const w = track(c.who), secs = M.walkTo(w, c.t, { x: clamp(spot.x, 0.3, P.room.w - 0.3), y: clamp(spot.y, 0.3, P.room.d - 0.3) }); c.cue.done = true;
+  setAim(null); commit(note || (secs ? `${w.name} walks there in ${secs.toFixed(1)} seconds, from ${clock(c.t)}.` : `${w.name} is already there.`));
+}
+function pickCue(id, move = true) {
+  const c = cueAll.find(x => x.cue.id === id); if (!c) return; if (playing) halt(); setAim(null); cueSel = id; if (track(c.who)) sel = { who: c.who, clip: null, key: null }; if (c.t !== null && move) { pos = c.t; place(); } showTab('moves'); refresh(true);
+  document.querySelector('#moves .open')?.scrollIntoView({ block: 'nearest' }); if (c.t !== null && move) showTime(c.t);
+}
+function nextCue() { const l = cueAll.filter(wants), i = l.findIndex(c => c.cue.id === cueSel), n = [...l.slice(i + 1), ...l.slice(0, i + 1)].find(c => !c.cue.done && c.t !== null); if (n) pickCue(n.cue.id); else { cueSel = null; refresh(true); say('Every movement in this scene is done.'); } }
+function drawMoves() {
+  cueAll = M.cueList(S.scenes[cur]); const todo = cueAll.filter(c => wants(c) && !c.cue.done), ready2 = todo.filter(c => c.t !== null), easy = ready2.filter(spotFor);
+  $('mvSum').textContent = !cueAll.length ? 'No directions here. Paste a script with directions in brackets, such as [moves closer to Ben], and each one becomes a move you can act out.' : todo.length ? `${count(todo.length, 'movement')} to act out in this scene.${ready2.length < todo.length ? ' Those without a time still need a recording.' : ''}` : 'Every movement in this scene is done.';
+  $('mvEasy').hidden = !easy.length; $('mvEasy').textContent = `Do the ${easy.length} clear ${easy.length === 1 ? 'one' : 'ones'} for me`; $('mvNext').hidden = !ready2.length; $('mvAllBox').hidden = !cueAll.length;
+  const shown2 = cueAll.filter(c => $('mvAll').checked || c.kind !== 'note' || c.cue.id === cueSel), name = id => esc(track(id)?.name || 'Someone');
+  $('moves').innerHTML = shown2.map(c => {
+    const open = c.cue.id === cueSel, spot = spotFor(c), fixed = c.kind === 'arrives' || c.kind === 'leaves', state = c.cue.done || fixed ? 'done' : wants(c) ? 'todo' : 'note';
+    const does = c.kind === 'person' ? `Walk to ${name(c.target)}` : c.kind === 'place' ? `Walk to the ${esc(c.place)}` : '';
+    return `<li class="${state} ${open ? 'open' : ''}"><button data-cue="${c.cue.id}" aria-expanded="${open}"><i>${c.t === null ? '–' : clock(c.t)}</i><span>${name(c.who)}: ${esc(c.cue.text)}</span></button>${open ? `<div>${c.t === null ? '<p class="quiet">Add a recording for this line first, so the move has a time.</p>'
+      : fixed ? `<p class="quiet">Already set: ${name(c.who)} ${c.kind === 'arrives' ? 'comes in' : 'goes out'} here. Drag the shaded band on the timeline to change it.</p>`
+        : `<label class="f">Who moves<select data-mover>${P.tracks.map(t => `<option value="${t.id}" ${t.id === c.who ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label><div class="row">${spot ? `<button class="main" data-do="go">${does}</button>` : c.kind === 'place' ? `<button class="main" data-do="where">Show where the ${esc(c.place)} is</button>` : ''}<button ${spot || c.kind === 'place' ? '' : 'class="main"'} data-do="spot">Choose a spot</button><button data-do="play">Play from here</button><button data-do="skip">${c.cue.done ? 'Not done' : 'Skip'}</button></div>`}</div>` : ''}</li>`;
+  }).join('');
+}
+$('moves').onclick = e => {
+  const b = e.target.closest('[data-cue]'); if (b) { if (b.dataset.cue === cueSel) { cueSel = null; setAim(null); refresh(true); } else pickCue(b.dataset.cue); return; }
+  const d = e.target.dataset.do, c = cueAll.find(x => x.cue.id === cueSel); if (!d || !c) return;
+  if (d === 'go') { act(c, spotFor(c)); nextCueSoon(); } else if (d === 'where') setAim({ cue: c, place: c.place }); else if (d === 'spot') setAim({ cue: c }); else if (d === 'play') begin(Math.max(0, c.t - 1)); else { c.cue.done = !c.cue.done; commit(); if (c.cue.done) nextCue(); }
+};
+const nextCueSoon = () => { const note = $('msg').textContent; nextCue(); if (cueSel) say(note); };
+$('moves').onchange = e => { const c = cueAll.find(x => x.cue.id === cueSel); if (c && 'mover' in e.target.dataset) { c.cue.who = e.target.value; sel.who = e.target.value; commit(); } };
+$('mvAll').onchange = drawMoves; $('mvNext').onclick = nextCue;
+$('mvEasy').onclick = () => { let n = 0; for (const c of cueAll) { if (!wants(c) || c.cue.done) continue; const s = spotFor(c); if (!s) continue; M.walkTo(track(c.who), c.t, s); c.cue.done = true; n++; } commit(`${count(n, 'movement')} added. Undo takes them all back.`); };
+$('mvPlaces').onclick = e => { const n = e.target.dataset.place; if (n === undefined) return; P.places = P.places.filter(p => p.name !== n); commit(`${n} removed from the map.`); };
+
 // ---------- Script ----------
 let at1 = 0, only = '', parsed = null;
 const SAMPLE = `SCENE 1
@@ -672,9 +729,9 @@ BEN: Not yet. She is watching the piano.`;
 const mineToo = l => !only || l.track === only;
 const step = (from, by) => { for (let i = from + by; i >= 0 && i < P.script.lines.length; i += by) if (mineToo(P.script.lines[i])) return i; return -1; };
 function openScript() { if (recording) return; if (playing) halt(); $('scMsg').textContent = ''; showScript(!P.script); $('sc').showModal(); if (P.script) { list(); go(clamp(at1, 0, P.script.lines.length - 1)); } else preview(); }
-function showScript(paste) { $('scPaste').hidden = !paste; $('scRead').hidden = $('scScene').hidden = $('scNew').hidden = $('scWho').hidden = $('scCount').hidden = paste; $('scBack').hidden = !paste || !P.script; }
+function showScript(paste, match = false) { $('scPaste').hidden = !paste; $('scMatch').hidden = !match; $('scRead').hidden = paste || match; $('scScene').hidden = $('scNew').hidden = $('scWho').hidden = $('scCount').hidden = $('scAdd').hidden = paste || match; $('scBack').hidden = !paste || !P.script; }
 function preview() {
-  parsed = M.parseScript($('scText').value, { narrator: $('scNarr').checked });
+  parsed = M.parseScript($('scText').value, { narrator: $('scNarr').checked, aloud: $('scDir').value === 'aloud' });
   const n = parsed.lines.length, c = parsed.cast.length, k = parsed.scenes.length, fits = c <= M.MAX_CAST && n <= 20000, many = (x, w) => `${x} ${w}${x === 1 ? '' : 's'}`;
   $('scFound').textContent = !n ? 'Paste a script to see who speaks in it.'
     : !fits ? `This has ${c} characters and ${n} lines. A story can hold ${M.MAX_CAST} characters and 20,000 lines, so paste a shorter part.`
@@ -728,13 +785,14 @@ function scriptKeys(e) {
 }
 // Space records whichever button has focus, so stop it from also pressing that button.
 addEventListener('keyup', e => { if (e.key === ' ' && $('sc').open && !$('scRead').hidden && e.target.matches('button')) e.preventDefault(); });
-$('script').onclick = openScript; $('scText').oninput = $('scNarr').onchange = preview;
+$('script').onclick = openScript; $('scText').oninput = $('scNarr').onchange = $('scDir').onchange = preview;
 $('scSample').onclick = () => { $('scText').value = SAMPLE; preview(); };
-$('scMake').onclick = () => {
+$('scMake').onclick = () => { makeStory(); go(0); $('scRec').focus(); say('Press Record and read the line aloud, or use a recording you already have.'); };
+function makeStory() {
   if (playing) halt(0);
   S = M.storyFromScript(parsed); cur = 0; pos = 0; at1 = 0; only = ''; sel = { who: P.tracks[0].id, clip: null, key: null };
-  commit(); syncAudio(); showScript(false); list(); go(0); $('scRec').focus(); say('Press Record, read the line aloud, then press Stop.');
-};
+  commit(); syncAudio(); showScript(false); list();
+}
 $('scNew').onclick = () => { if (recording) return; showScript(true); preview(); }; $('scBack').onclick = () => { showScript(false); go(at1); };
 $('scWho').onchange = e => { only = e.target.value; list(); if (P.script.lines.some(mineToo)) go(mineToo(P.script.lines[at1]) ? at1 : step(-1, 1)); else { at1 = P.script.lines.length; moveOn(sceneWith(1) >= 0 ? 1 : -1); } };
 $('scList').onclick = e => { const b = e.target.closest('[data-line]'); if (b && !recording) go(+b.dataset.line); };
@@ -743,9 +801,112 @@ $('scScene').onchange = async e => { if (recording) { e.target.value = cur; retu
 $('scCut').onclick = () => { if (recording) return; if (playing) halt(); if (M.splitScene(S, cur, { line: at1 })) { scenesDo(cur + 1); list(); go(0); say('New scene started here. Name it and choose its room in the Room tab.'); } };
 $('scHear').onclick = () => { if (recording) return; if (playing) return halt(); const c = clipOf(P.script.lines[at1].clip)[1]; if (c) begin(c.start, M.clipEnd(c) + 0.8); };
 $('scRec').onclick = () => { if (recording) stopRecording(); else if (P.script) startRecording(P.script.lines[at1]); };
-$('scClose').onclick = () => $('sc').close();
-$('sc').addEventListener('close', () => { if (recording) stopRecording(); if (playing) halt(); refresh(true); });
-$('sc').addEventListener('cancel', e => { if (recording) { e.preventDefault(); stopRecording(); } });
+$('scUse').onchange = async e => {
+  const f = e.target.files[0], l = P.script?.lines[at1]; e.target.value = ''; if (!f || !l || recording) return; if (playing) halt();
+  try { keepLine(l.id, await decode(f)); } catch { say(`${f.name} could not be read as audio. Try WAV or MP3.`); }
+};
+
+// ---------- Recordings you already have ----------
+let got = null; // { entries, facts, sets, set, seconds, pins, result }
+const nameOf = p => p.split('/').pop(), count = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+function openMatch() { if (recording) return; if (playing) halt(); if (!$('scPaste').hidden && parsed?.lines.length && !$('scMake').disabled) makeStory(); showScript(false, true); drawMatch(); say(''); }
+$('scAdd').onclick = $('scHave').onclick = openMatch; $('maBack').onclick = () => { stopTry(); got = null; showScript(!P.script); if (P.script) { list(); go(clamp(at1, 0, P.script.lines.length - 1)); } else preview(); };
+const allLines = () => S.scenes.flatMap((s, k) => (s.script?.lines ?? []).map((l, i) => ({ l, i, k, who: s.tracks.find(t => t.id === l.track) })));
+async function takeFiles(source) {
+  if (recording || busy) return; say('Looking through your files.'); stopTry();
+  try {
+    const entries = await gather(source), audio2 = entries.filter(e => X.isAudio(e.path)); if (!audio2.length) return say('No audio was found there. MP3, WAV, M4A, OGG and FLAC all work.');
+    const paths2 = audio2.map(e => e.path), tables = [];
+    for (const e of entries.filter(x => /\.(csv|tsv|json)$/i.test(x.path)).slice(0, 40)) { const b = await e.blob(); if (b.size < 2e7) tables.push(...X.tablesIn(e.path, await b.text())); }
+    got = { entries: new Map(audio2.map(e => [e.path, e])), facts: X.readManifests(tables, paths2), sets: X.audioFolders(paths2), seconds: new Map(), pins: new Map(), notes: tables.length > 0 };
+    if (!S.scenes.some(s => s.script)) return fromFilesAlone();
+    // Try every folder and start with the one that fits the script best.
+    const worth = set => { const m = X.matchFiles(set.paths, S.scenes, got); return m.lines.size - 0.01 * m.unused.filter(u => !u.why).length - 0.001 * set.count; };
+    got.set = got.sets.map((s, i) => [worth(s), i]).sort((x, y) => y[0] - x[0])[0][1]; await matchNow();
+  } catch (e) { got = null; drawMatch(); say(/zip/.test(e?.message) ? 'That zip could not be opened.' : 'Those files could not be read.'); }
+}
+async function matchNow() {
+  const set = got.sets[got.set], bare = set.paths.filter(p => !got.seconds.has(p)), first = X.matchFiles(set.paths, S.scenes, got);
+  if (bare.length && [...first.lines.values()].some(l => !l.sure)) { say('Checking how long each recording is.'); for (const [k, v] of await durations(bare.map(p => got.entries.get(p)))) got.seconds.set(k, v); }
+  got.result = X.matchFiles(set.paths, S.scenes, got); drawMatch(); say('');
+}
+/** No script: each recording becomes a line, spoken by whoever the names or folders say. */
+function fromFilesAlone() {
+  const best = got.sets[0], said = X.linesFromFiles(best.paths, got.facts), cast = [...new Set(said.map(l => l.who))]; if (cast.length > M.MAX_CAST) return say('Those files name too many different speakers.');
+  got.set = 0; S = M.storyFromScript({ cast, scenes: [{ name: 'Scene 1', setting: '', lines: said.map(l => ({ who: l.who, text: l.text, note: '', before: [], inside: '', cues: [] })) }] }); cur = 0; pos = 0; at1 = 0; only = ''; pickWho(); commit(); syncAudio();
+  const lines = S.scenes[0].script.lines; got.alone = true; got.result = { lines: new Map(lines.map((l, i) => [l.id, { files: [said[i].path], sure: true }])), unused: [] }; said.forEach((x, i) => got.pins.set(x.path, lines[i].id)); drawMatch(); say('');
+}
+function drawMatch() {
+  const r = got?.result; $('maSet').hidden = !(got?.sets.length > 1) || got?.alone; $('maFoot').hidden = $('maList').hidden = $('maTools').hidden = !r; $('maDrop').classList.toggle('small', !!r);
+  if (!r) { $('maSum').textContent = ''; $('maUnused').hidden = true; return; }
+  $('maSet').innerHTML = got.sets.map((s, i) => `<option value="${i}">${esc(s.path || 'All files')} (${s.count})</option>`).join(''); $('maSet').value = got.set;
+  const rows2 = allLines(), hit = rows2.map((x, i) => (r.lines.has(x.l.id) ? i : -1)).filter(i => i >= 0), from = rows2.findIndex(x => x.k === rows2[hit[0]]?.k), to = hit.length ? hit.at(-1) + 5 : -1, span2 = rows2.slice(Math.max(0, from), to + 1), doubt = rows2.slice(Math.max(0, from), (hit.at(-1) ?? -1) + 1).filter(x => !r.lines.get(x.l.id)?.sure).length, files = [...r.lines.values()].reduce((n, l) => n + l.files.length, 0);
+  const why = w => r.unused.filter(u => u.why === w).length, odd = r.unused.length - why('direction') - why('name') - why('heading');
+  $('maSum').textContent = !hit.length ? 'None of these recordings fit the script. Check that this is the right script or folder.' : `${count(files, 'recording')} matched to ${count(hit.length, 'line')}.${doubt ? ` ${count(doubt, 'line')} to check.` : ' Every match looks certain.'}${why('direction') + why('name') + why('heading') ? ` Left out: ${[[why('name'), 'spoken name'], [why('direction'), 'spoken direction'], [why('heading'), 'title']].filter(x => x[0]).map(x => count(...x)).join(', ')}.` : ''}`;
+  const few = $('maDoubt').checked && doubt; let scene = -1;
+  $('maList').innerHTML = span2.map(x => {
+    const m = r.lines.get(x.l.id), state = !m ? 'none' : m.sure ? 'sure' : 'doubt'; if (few && state === 'sure') return ''; const head = x.k !== scene ? `<li class="hd2">${esc(S.scenes[x.k].name)}</li>` : ''; scene = x.k;
+    return `${head}<li class="${state}"><button data-try="${x.l.id}" ${m ? '' : 'disabled'} aria-label="Play this recording">Play</button><p><b style="--c:${COLORS[x.who.color]}">${esc(x.who.name)}</b> ${esc(x.l.text)}</p><select data-file="${x.l.id}" aria-label="Recording for this line"><option>${m ? (m.files.length > 1 ? `${m.files.length} recordings joined` : esc(nameOf(m.files[0]))) : 'No recording'}</option></select></li>`;
+  }).join('');
+  $('maUnused').hidden = !r.unused.length; $('maUnused').innerHTML = `<summary>${count(r.unused.length, 'file')} not used</summary><p>${r.unused.map(u => `${esc(nameOf(u.path))}${u.why ? ` (${{ direction: 'a direction', name: 'a spoken name', heading: 'a title' }[u.why]})` : ''}`).join('<br>')}</p>`;
+  $('maGo').disabled = !hit.length; $('maGo').textContent = `Add ${count(hit.length, 'line')}`; if (odd > 0 && hit.length) $('maSum').textContent += ` ${count(odd, 'file')} did not fit anywhere.`;
+}
+// The full list of files goes into a menu only when it is opened, since there can be hundreds of each.
+const fillFiles = e => {
+  const s = e.target.closest('[data-file]'); if (!s || s.dataset.full) return; s.dataset.full = 1; const m = got.result.lines.get(s.dataset.file), mine = m?.files ?? [];
+  s.innerHTML = `${mine.length > 1 ? `<option value="=">${mine.length} recordings joined</option>` : ''}<option value="">No recording</option>${got.sets[got.set].paths.slice().sort(X.natural).map(p => `<option value="${esc(p)}">${esc(nameOf(p))}</option>`).join('')}`; s.value = mine.length > 1 ? '=' : mine[0] ?? '';
+};
+$('maList').addEventListener('pointerdown', fillFiles); $('maList').addEventListener('focusin', fillFiles);
+$('maList').addEventListener('change', async e => {
+  const id = e.target.dataset.file, v = e.target.value; if (!id || v === '=') return; const top = $('maList').scrollTop;
+  for (const p of got.result.lines.get(id)?.files ?? []) if (p !== v) got.pins.delete(p);
+  if (v) got.pins.set(v, id); else for (const p of got.result.lines.get(id)?.files ?? []) got.pins.set(p, null);
+  if (got.alone) { for (const [k, l] of got.result.lines) if (k !== id && l.files.includes(v)) got.result.lines.delete(k); if (v) got.result.lines.set(id, { files: [v], sure: true }); else got.result.lines.delete(id); drawMatch(); } else { got.result = X.matchFiles(got.sets[got.set].paths, S.scenes, got); drawMatch(); say(v ? 'Changed. The matches around it were checked again.' : 'Left empty.'); }
+  $('maList').scrollTop = top;
+});
+let trial = null; function stopTry() { trial?.pause(); trial = null; document.querySelectorAll('[data-try].on').forEach(b => { b.classList.remove('on'); b.textContent = 'Play'; }); }
+$('maList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-try]'); if (!b) return; const was = b.classList.contains('on'); stopTry(); if (was) return; b.classList.add('on'); b.textContent = 'Stop';
+  const a = trial = new Audio(), files = got.result.lines.get(b.dataset.try).files;
+  try { for (const p of files) { if (trial !== a) return; const url = URL.createObjectURL(await got.entries.get(p).blob()); a.src = url; await a.play(); await new Promise(ok => { a.onended = a.onpause = a.onerror = ok; }); URL.revokeObjectURL(url); } } catch { if (trial === a) say('That recording could not be played.'); }
+  if (trial === a) stopTry();
+});
+$('maSet').onchange = e => { stopTry(); got.set = +e.target.value; got.pins.clear(); matchNow(); }; $('maDoubt').onchange = drawMatch;
+$('maFolder').onchange = $('maFiles').onchange = async e => { const f = [...e.target.files]; await takeFiles(f); e.target.value = ''; };
+if (!('webkitdirectory' in document.createElement('input')) || matchMedia('(pointer:coarse)').matches) $('maFolder').closest('label').hidden = true;
+$('sc').addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+$('sc').addEventListener('drop', e => { if (!e.dataTransfer?.files.length) return; e.preventDefault(); const p = takeFiles(e.dataTransfer); if ($('scMatch').hidden) { openMatch(); } return p; });
+$('maGap').oninput = e => { $('maGapO').textContent = `${(+e.target.value).toFixed(2)} s`; };
+
+let busy = false;
+/** Reads every matched file, joins those that share a line, and lays the lines out in script order. */
+async function addMatched() {
+  if (busy) return; busy = true; stopTry(); $('maGo').disabled = true; const again = $('maAgain').checked, gap = +$('maGap').value, todo = allLines().filter(x => got.result.lines.has(x.l.id) && (again || !M.lineDone(S.scenes[x.k], x.l))), levels = new Map(), made = [], faults = {}; let failed = 0;
+  try {
+    for (const [n, x] of todo.entries()) {
+      say(`Adding line ${n + 1} of ${todo.length}.`);
+      try {
+        const parts = []; for (const p of got.result.lines.get(x.l.id).files) parts.push(await decode(await got.entries.get(p).blob()));
+        const all = new Float32Array(parts.reduce((s, p) => s + p.length, 0)); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+        const an = M.analyse(all); if (an.problems.includes('silent')) { failed++; continue; }
+        for (const f of an.problems) faults[f] = (faults[f] || 0) + 1;
+        const clip = { id: M.uid(), sound: addSound(x.l.text.slice(0, 40), all, undefined, Math.abs(x.k - cur) < 2), start: 0, in: an.from, out: Math.max(an.from + 0.05, an.to), gain: 1, fadeIn: 0.01, fadeOut: 0.03 };
+        M.placeLine(S.scenes[x.k], x.i, clip, gap); made.push([clip, x.who.id]); levels.set(x.who.id, [...(levels.get(x.who.id) || []), an.speech]);
+      } catch { failed++; }
+    }
+    // One level per person, so nobody is louder than the rest but a whisper stays a whisper.
+    const mid = l => l.sort((p, q) => p - q)[l.length >> 1]; for (const [clip, who] of made) clip.gain = clamp(10 ** ((-20 - mid(levels.get(who))) / 20), 0.1, 3);
+    const moves = S.scenes.reduce((n, s) => n + M.cueList(s).filter(c => M.isMove(c.kind) && c.t !== null).length, 0), start2 = todo.find(x => made.length && x.k >= 0);
+    got = null; if (start2 && start2.k !== cur) { cur = openAt = start2.k; pos = 0; pickWho(); } at1 = start2?.i ?? 0; commit(); await loadSounds(); syncAudio(); showScript(false); list(); go(at1);
+    say(`${count(made.length, 'line')} added.${failed ? ` ${count(failed, 'recording')} could not be used.` : ''}${faults.noise || faults.echo || faults.clipping ? ` Worth a listen: ${[['noise', 'noisy'], ['echo', 'echoey'], ['clipping', 'too loud']].filter(f => faults[f[0]]).map(f => `${faults[f[0]]} ${f[1]}`).join(', ')}.` : ''}${moves ? ` The script has ${count(moves, 'movement')} to act out. Close this and open the Moves tab.` : ' Close this to hear the scene.'}`);
+    if (moves) showTab('moves');
+  } finally { busy = false; $('maGo').disabled = false; }
+}
+$('maGo').onclick = addMatched;
+
+$('scClose').onclick = () => { if (!busy) $('sc').close(); };
+$('sc').addEventListener('close', () => { stopTry(); got = null; if (recording) stopRecording(); if (playing) halt(); refresh(true); });
+$('sc').addEventListener('cancel', e => { if (busy) e.preventDefault(); else if (recording) { e.preventDefault(); stopRecording(); } });
 
 // ---------- First scene challenge ----------
 let clockFrom = 0; const GOALS = [['Two voices with something to say', () => P.tracks.filter(t => t.clips.length).length >= 2], ['The voices in different places', () => { const v = P.tracks.filter(t => t.clips.length).map(t => pose(t.id, 0)); return v.length >= 2 && Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y) > 1; }], ['Something that moves', () => [P.ear, ...P.tracks].some(w => w.keys.length > 1)], ['The finished scene exported', () => exported]];
