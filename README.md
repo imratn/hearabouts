@@ -65,10 +65,10 @@ When pasting a script you can choose to have a narrator read the directions alou
 
 ## See the room
 
-The switch above the map changes how you see the scene. All three show the same thing, and you can edit in any of them.
+The room fills the window, and the controls float over it. Close the settings with the sliders button, and drag the top edge of the timeline to resize it, to give the room more space. The Plan, 3D and My seat switch changes how you see the scene. All three show the same thing, and you can edit in any of them.
 
 - **Plan** looks straight down.
-- **3D** shows the room as a model. Drag empty space to turn it, scroll or pinch to zoom, double-click to reset. Drag people across the floor, and drag the ↕ beside a name to raise or lower them, for a balcony or a stage. Thin lines show the sound's first bounce off each surface.
+- **3D** shows the room as a model. Drag empty space to turn it, hold Shift or use the right button to slide it, scroll or pinch to zoom, double-click to reset. Drag people across the floor, and drag the ↕ beside a name to raise or lower them, for a balcony or a stage. Thin lines show the sound's first bounce off each surface.
 - **My seat** is what you see from where you listen. Drag to turn your head.
 
 The 3D view needs WebGL2, and draws the same box-shaped room that you hear. It is not a tool for deciding how to build or treat a real room.
@@ -89,6 +89,7 @@ node --test tests/*.test.mjs
 | --- | --- |
 | `engine.js` | The audio engine. Usable on its own |
 | `project.js` | The story: cast, scenes, clips, movement, script reader, recording checks, file format |
+| `rooms.js` | The outline of a room |
 | `app.js` | The studio interface |
 | `view3d.js` | The 3D and seat views, drawn with WebGL2 and no libraries |
 | `capture.js` | Microphone capture, on the audio thread |
