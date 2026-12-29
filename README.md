@@ -73,6 +73,14 @@ The room fills the window, and the controls float over it. Close the settings wi
 
 The 3D view needs WebGL2, and draws the same room that you hear.
 
+## Captions and movement points
+
+Lines from the script show in a strip above the timeline. Long ones turn a page at a time. The captions button beside the view switch hides them.
+
+Every path has points, on the map and as diamonds on the timeline. Drag one to move it. Hold Ctrl (Cmd on a Mac) and click to select several, or Shift for all between, then drag any of them to move them together: across the floor on the map, or in time on the timeline.
+
+Stage directions are read from your own script. Nothing about any play is built in, and a place can be anything: "walks to the reactor" works as well as "goes to the stove". Reading directions works for English.
+
 ## Rooms, stages and seats
 
 In **Scene**, pick a shape or press **Edit the layout** to drag the corners yourself. Echoes come off the walls you draw, people stay inside them, and a voice round a corner sounds duller and comes from the corner.

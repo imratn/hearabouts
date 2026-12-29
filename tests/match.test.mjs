@@ -107,3 +107,7 @@ test('cues survive saving, splitting and joining, and old scripts gain them', ()
   P.splitScene(q, 0, { line: 4 }); assert.equal(q.scenes[0].script.cues.length + q.scenes[1].script.cues.length, n); P.joinScene(q, 0); assert.equal(q.scenes[0].script.cues.length, n);
   const old = JSON.parse(JSON.stringify(s)); delete old.scenes[0].script.cues; assert.ok(P.clean(old, new Map()).scenes[0].script.cues.length >= n - 1);
 });
+test('a place is whatever the direction names, not one of a list', () => {
+  const cast = ['Ada', 'Clerk', 'Mrs Adams'], place = t => { const r = P.readCue(t, cast, 'Ada', 'Clerk'); return r.kind === 'place' ? r.place : r.kind; };
+  for (const [t, want] of [['walks to the reactor', 'reactor'], ['goes over to the vending machine and kicks it', 'vending machine'], ['runs to the captain’s chair', 'captain’s chair'], ['creeps towards the mango tree slowly', 'mango tree'], ['goes to the airlock, humming', 'airlock'], ['walks to the landing', 'landing'], ['dances to the music', 'move'], ['jumps to her feet', 'move'], ['goes to the clerk', 'person'], ['laughs', 'note']]) assert.equal(place(t), want, t);
+});

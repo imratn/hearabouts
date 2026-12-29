@@ -9,7 +9,9 @@ import { zip } from './zip.js';
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const say = t => { $('msg').textContent = $('scMsg').textContent = t; };
+let sayTimer = 0;
+/** Shows a hint. It fades after a while, unless something is waiting for the person to act. */
+const say = t => { $('msg').textContent = $('scMsg').textContent = t; $('msg').classList.remove('old'); clearTimeout(sayTimer); const fade = () => { if (document.querySelector('#view.draw') || recording || recMove || editing) sayTimer = setTimeout(fade, 3000); else $('msg').classList.add('old'); }; sayTimer = setTimeout(fade, 9000 + t.length * 40); };
 const COLORS = ['#c22f13', '#1f7a4d', '#7b3fb5', '#a35a00', '#0b7285', '#b0246b', '#4d5a10', '#5c4a42'];
 const FLOOR = { plaster: '#e3dccf', brick: '#d08a70', concrete: '#b4b8ba', tile: '#a8d4dc', glass: '#c5e6ea', wood: '#d9a066', carpet: '#c39abb', curtain: '#b98292', acoustic: '#a19da8', grass: '#9cc574' };
 const DARK = '#231629', BLUE = '#1b45c2';
@@ -237,10 +239,11 @@ function drawPlan() {
       <circle cx="${x}" cy="${y}" r="15" fill="${COLORS[k.color]}" stroke="#fff" stroke-width="2" ${audible(k) ? '' : 'fill-opacity=".45"'}/><path d="M${x - 5} ${y - 3}v6M${x} ${y - 6}v12M${x + 5} ${y - 3}v6" stroke="#fff" stroke-width="3" stroke-linecap="round"/>${label(x, y, present(k.id, t) ? k.name : `${k.name} (offstage)`)}</g>`;
   }
   if (stroke) html += `<path d="M${stroke.map(p => px(p).join(' ')).join('L')}" fill="none" stroke="${DARK}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`;
+  html += mapNodes().map(n => { const [x, y] = px(n); return `<g class="grab" data-node="${n.id}:${n.is.join()}" tabindex="0" role="button" aria-label="${nodeName(n)}"><circle cx="${x}" cy="${y}" r="13" fill="transparent"/><circle cx="${x}" cy="${y}" r="${n.on ? 8 : 5.5}" fill="${n.on ? n.c : '#fff'}" stroke="${n.on ? '#fff' : n.c}" stroke-width="2.5"/></g>`; }).join('');
   if (editing && !r.open) html += handles();
-  const focus = document.activeElement?.dataset?.drag, held2 = document.activeElement?.dataset?.edit;
+  const focus = document.activeElement?.dataset?.drag, held2 = document.activeElement?.dataset?.edit, held3 = svg.contains(document.activeElement) && document.activeElement.dataset?.node;
   svg.innerHTML = html;
-  if (focus) svg.querySelector(`[data-drag="${focus}"]`)?.focus({ preventScroll: true }); else if (held2) svg.querySelector(`[data-edit="${held2}"]`)?.focus({ preventScroll: true });
+  if (focus) svg.querySelector(`[data-drag="${focus}"]`)?.focus({ preventScroll: true }); else if (held3) svg.querySelector(`[data-node="${held3}"]`)?.focus({ preventScroll: true }); else if (held2) svg.querySelector(`[data-edit="${held2}"]`)?.focus({ preventScroll: true });
 }
 function tellWhere() {
   const t = now(), id = sel.who !== 'ear' && track(sel.who) ? sel.who : P.tracks[0]?.id;
@@ -286,12 +289,16 @@ function drawTags(people, e, seat) {
   for (const w of want) {
     seen.add(w.id); let b = tags.get(w.id); if (!b) { b = document.createElement(w.place ? 'span' : 'button'); if (!w.place) b.dataset.drag = w.id; if (w.id === 'raise') { b.tabIndex = -1; b.title = 'Drag up or down to change the height'; b.setAttribute('aria-hidden', 'true'); } $('tags').append(b); tags.set(w.id, b); }
     const s = w.s; let x = s.x, y = s.y, text = w.text, cls = ''; const out = s.behind || x < 0 || x > W, side = seat && !w.place && out ? (Math.sin(((Math.atan2(w.p[0] - e.x, w.p[1] - e.y) * 180) / Math.PI - e.f) * Math.PI / 180) >= 0 ? 'right' : 'left') : '';
-    if (side) { x = side === 'right' ? W - 8 : 8; y = H / 2 + edge[side]++ * 34; text = side === 'right' ? `${w.text} ›` : `‹ ${w.text}`; cls = side; }
+    if (side) { x = side === 'right' ? W * (1 - pad.r) - 8 : 8; y = H / 2 + edge[side]++ * 34; text = side === 'right' ? `${w.text} ›` : `‹ ${w.text}`; cls = side; }
     else if (!out) { // Tags climb over one another rather than overlap.
       const wide = tagWide(text) / 2; x = Math.max(wide, Math.min(W - wide, x)); y = Math.min(H - 6, y); if (w.id === 'raise') { x = s.x + tagWide(who.text) / 2 + 20; y = who.y; }
-      for (let k = 0; k < 12; k++) { const hit = taken.find(q => Math.abs(q.x - x) < q.wide + wide && Math.abs(q.y - y) < 28); if (!hit || w.id === 'raise') break; y = hit.y - 29; } y = Math.max(28, y); taken.push({ x, y, wide }); w.y = y;
+      for (let k = 0; k < 12; k++) { const hit = taken.find(q => Math.abs(q.x - x) < q.wide + wide && Math.abs(q.y - y) < 28); if (!hit || w.id === 'raise') break; y = hit.y - 29; } y = Math.max(28 + pad.t * H, y); taken.push({ x, y, wide }); w.y = y;
     }
     b.className = cls; b.hidden = out && !side; if (b.textContent !== text) b.textContent = text; b.classList.toggle('on', !!w.on); b.classList.toggle('talk', !!w.talk); b.style.setProperty('--c', w.c || DARK); b.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+  if (!seat) for (const n of mapNodes()) {
+    const id = `node:${n.id}:${n.is.join()}`, s = solid.screen([n.x, n.y, groundAt(P.room, n.x, n.y) + 0.03]); seen.add(id); let b = tags.get(id); if (!b) { b = document.createElement('button'); b.dataset.node = id.slice(5); b.innerHTML = ''; b.setAttribute('aria-label', nodeName(n)); $('tags').append(b); tags.set(id, b); }
+    b.className = `node${n.on ? ' on' : ''}`; b.hidden = s.behind; b.style.setProperty('--c', n.c); b.style.transform = `translate(${Math.round(s.x)}px, ${Math.round(s.y)}px)`;
   }
   for (const [id, b] of tags) if (!seen.has(id)) { b.remove(); tags.delete(id); }
 }
@@ -325,6 +332,10 @@ $('view').addEventListener('pointerdown', e => {
   }
   if (drawing) { e.preventDefault(); if (!p) return; stroke = [inRoom(p)]; $('view').setPointerCapture(e.pointerId); return; }
   const grip2 = editing && e.target.closest('[data-edit]'); if (grip2) { e.preventDefault(); $('view').setPointerCapture(e.pointerId); return startEdit(grip2.dataset.edit, p); }
+  const nd = !e.button && e.target.closest('[data-node]'); if (nd) { // points of a path
+    e.preventDefault(); $('view').setPointerCapture(e.pointerId); const [id, is] = nd.dataset.node.split(':'), list = is.split(',').map(Number); pickNodes(id, list, e); const k = whoOf(id).keys[list[0]], z = groundAt(P.room, k.x, k.y);
+    drag = { what: 'node', id: null, z, from: spotAt(e, z), nodes: grabNodes(), one: e.ctrlKey || e.metaKey || e.shiftKey ? null : [id, list], moved: false }; return;
+  }
   const what = e.button ? null : grabbed(e); e.preventDefault(); $('view').setPointerCapture(e.pointerId);
   if (!what) { drag = { what: 'camera', last: inView(e), slide: look === 'orbit' && (e.shiftKey || e.button === 2), v: [0, 0], tap: e.button ? null : inView(e), at: e.timeStamp }; if (look !== 'plan') $('solid').focus({ preventScroll: true }); return; }
   const id = what === 'turn' ? 'ear' : what === 'raise' ? sel.who : what, w = pose(id, now()), z = look === 'plan' ? 0 : w.g + (w.z - w.g) * 0.6, q = spotAt(e, z) || w;
@@ -335,6 +346,7 @@ $('view').addEventListener('pointermove', e => {
   if (fingers.has(e.pointerId)) { if (fingers.size === 2 && look !== 'seat') { const [f, g] = [...fingers.values()], was = Math.hypot(f[0] - g[0], f[1] - g[1]); fingers.set(e.pointerId, here2); const [m, n] = [...fingers.values()], is = Math.hypot(m[0] - n[0], m[1] - n[1]), mid = [(m[0] + n[0]) / 2, (m[1] + n[1]) / 2]; slideBy([(f[0] + g[0]) / 2, (f[1] + g[1]) / 2], mid); if (was > 10) zoomAt(is / was, ...mid); return; } fingers.set(e.pointerId, here2); }
   if (stroke) { const p = spotAt(e); if (!p) return; const q = inRoom(p), l = stroke.at(-1); if (Math.hypot(q.x - l.x, q.y - l.y) > 0.05) { stroke.push(q); draw(); } return; }
   if (!drag) return;
+  if (drag.what === 'node') { const q = spotAt(e, drag.z); if (q && drag.from && (drag.moved || Math.hypot(q.x - drag.from.x, q.y - drag.from.y) > 0.04)) { drag.moved = true; shiftSpots(drag.nodes, q.x - drag.from.x, q.y - drag.from.y); draw(); } return; }
   if (drag.what === 'edit') return moveEdit(drag, spotAt(e));
   if (drag.what === 'camera') {
     const dx = here2[0] - drag.last[0], dy = here2[1] - drag.last[1]; drag.last = here2; if (!dx && !dy) return; if (drag.tap && Math.hypot(here2[0] - drag.tap[0], here2[1] - drag.tap[1]) > 5) drag.tap = null;
@@ -361,7 +373,8 @@ function drop() {
     return;
   }
   if (!drag) return;
-  const { id, moved, what, v: v0, at: since, tap } = drag; drag = null;
+  const { id, moved, what, v: v0, at: since, tap, one, nodes } = drag; drag = null;
+  if (what === 'node') { if (moved) { commit(nodes.length > 1 ? 'Points moved together.' : ''); reschedule(); } else if (one && picked().length > one[1].length) { sel.nodes = null; pickNodes(...one); } return; }
   if (what === 'edit') { commit(); syncAudio(); return; }
   if (tap && sitAt(tap)) return;
   if (take) return endTake();
@@ -482,6 +495,7 @@ $('solid').addEventListener('keydown', e => {
 });
 $('view').addEventListener('keydown', e => {
   const ed = e.target.dataset?.edit, way2 = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+  const nk = e.target.dataset?.node; if (nk && (way2 || e.key === 'Enter' || e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); e.stopPropagation(); const [id, is] = nk.split(':'), l = is.split(',').map(Number); if (!way2 && e.key !== 'Enter') { if (!l.every(i => isPicked(id, i))) pickNodes(id, l); remove(); return; } if (!way2 || !l.every(i => isPicked(id, i))) pickNodes(id, l, e); if (way2) { const by = e.shiftKey ? 1 : 0.1; shiftSpots(grabNodes(), way2[0] * by, way2[1] * by); commit(); } return; }
   if (ed) { if (/^c/.test(ed) && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); e.stopPropagation(); dropCorner(+ed.slice(1)); } else if (way2) { e.preventDefault(); const by = e.shiftKey ? 1 : 0.1, n = /^m/.test(ed) ? `c${+ed.slice(1) + 1}` : ed, i = /^c/.test(n) ? +n.slice(1) : -1; startEdit(ed, { x: 0, y: 0 }); const d = drag; drag = null; moveEdit(d, i >= 0 ? { x: d.was[i][0] * P.room.w + way2[0] * by, y: d.was[i][1] * P.room.d + way2[1] * by } : { x: way2[0] * by, y: way2[1] * by }); commit(); syncAudio(); $('stage').querySelector(`[data-edit="${n}"]`)?.focus({ preventScroll: true }); } return; }
   const id = e.target.dataset?.drag, k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]; if (!id || id === 'turn') return;
   if (e.key === 'Enter') return select(id);
@@ -496,7 +510,7 @@ const headW = () => parseInt(getComputedStyle($('tl')).getPropertyValue('--head'
 function rows() {
   const T = span(), w = T * pps, step = [1, 2, 5, 10, 20, 30, 60].find(s => s * pps >= 56) || 60; let ticks = '';
   for (let t = 0; t < T; t += step) ticks += `<i style="left:${t * pps}px">${t >= 60 ? `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}` : `${t} s`}</i>`;
-  const keys = (w2, id, c) => w2.keys.map((k, i) => `<button class="ky ${sel.key && sel.key.id === id && sel.key.i === i ? 'sel' : ''}" data-key="${i}" data-of="${id}" style="left:${k.t * pps}px;--c:${c}" aria-label="Movement point at ${k.t.toFixed(1)} seconds"></button>`).join('');
+  const keys = (w2, id, c) => w2.keys.map((k, i) => `<button class="ky ${isPicked(id, i) ? 'sel' : ''}" data-key="${i}" data-of="${id}" style="left:${k.t * pps}px;--c:${c}" aria-label="Movement point at ${k.t.toFixed(1)} seconds"></button>`).join('');
   $('rows').innerHTML = `<div class="tr rule"><div class="hd" style="cursor:default"></div><div class="ln" id="ruler" style="width:${w}px;flex:none">${ticks}${M.cueList(S.scenes[cur]).filter(c => wants(c) && c.t !== null).map(c => `<button class="qm ${c.cue.done ? 'done' : ''}" data-cue="${c.cue.id}" style="left:${c.t * pps}px" aria-label="Movement: ${esc(c.cue.text)}"></button>`).join('')}</div></div>`
     + P.tracks.map(t => `<div class="tr"><div class="hd ${sel.who === t.id ? 'sel' : ''}" data-who="${t.id}" style="border-left-color:${COLORS[t.color]}"><b>${esc(t.name)}</b><span><button data-mute="${t.id}" aria-pressed="${t.mute}">Mute</button><button data-solo="${t.id}" aria-pressed="${t.solo}">Solo</button></span></div>
       <div class="ln" data-lane="${t.id}" style="width:${w}px;flex:none">${(when.get(t.id) || []).map((h, i) => `<div class="st" data-stay="${i}" data-of="${t.id}" style="left:${h.a * pps}px;width:${(Math.min(h.b, T) - h.a) * pps}px;--c:${COLORS[t.color]}"><s data-side="a"></s><s data-side="b"></s></div>`).join('')}${t.clips.map(c => `<div class="cl ${sel.clip === c.id ? 'sel' : ''}" role="button" tabindex="0" data-clip="${c.id}" aria-label="${esc(bank.get(c.sound)?.name || 'Clip')}, starts at ${c.start.toFixed(1)} seconds" style="left:${c.start * pps}px;width:${Math.max(6, M.clipLength(c) * pps)}px;background:${COLORS[t.color]}"><canvas></canvas><u data-edge="start"></u><u data-edge="end"></u></div>`).join('')}${keys(t, t.id, COLORS[t.color])}</div></div>`).join('')
@@ -521,7 +535,7 @@ $('tl').addEventListener('pointerdown', e => {
   if (q('[data-cue]')) { e.preventDefault(); return pickCue(q('[data-cue]').dataset.cue); }
   if (q('#ruler')) { td = { kind: 'seek' }; seek(tAt(e)); }
   else if (q('[data-side]')) { const b = q('[data-stay]'), id = b.dataset.of; if (sel.who !== id) select(id); td = { kind: 'stay', id, i: +b.dataset.stay, side: q('[data-side]').dataset.side, runs: when.get(id).map(h => ({ ...h })) }; }
-  else if (q('[data-key]')) { const b = q('[data-key]'), id = b.dataset.of, i = +b.dataset.key; select(id); sel.key = { id, i }; sel.clip = null; td = { kind: 'key', id, i, el: b }; rows(); td.el = document.querySelector(`[data-of="${id}"][data-key="${i}"]`); }
+  else if (q('[data-key]')) { const b = q('[data-key]'), id = b.dataset.of, i = +b.dataset.key; pickNodes(id, [i], e); td = { kind: 'key', id, i, from: tAt(e), nodes: grabNodes(), one: !(e.ctrlKey || e.metaKey || e.shiftKey) }; document.querySelector(`.ky[data-of="${id}"][data-key="${i}"]`)?.focus({ preventScroll: true }); }
   else if (q('[data-clip]')) { const id = q('[data-clip]').dataset.clip, [t, c] = clipOf(id); pickClip(id); td = { kind: q('[data-edge]')?.dataset.edge || 'move', id, from: tAt(e), orig: { ...c }, track: t.id }; }
   else if (q('[data-who]') && !q('button')) return select(q('[data-who]').dataset.who);
   else if (q('[data-lane]')) { select(q('[data-lane]').dataset.lane); if (e.pointerType === 'mouse') seek(tAt(e)); return; }
@@ -533,7 +547,7 @@ $('tl').addEventListener('pointermove', e => {
   if (!td) return; const t = tAt(e);
   if (td.kind === 'seek') return seek(t);
   td.moved = true;
-  if (td.kind === 'key') { const k = whoOf(td.id).keys, i = td.i; k[i].t = clamp(t, i ? k[i - 1].t + 0.05 : 0, k[i + 1] ? k[i + 1].t - 0.05 : 1e5); document.querySelector(`[data-of="${td.id}"][data-key="${i}"]`).style.left = `${k[i].t * pps}px`; return; }
+  if (td.kind === 'key') { shiftTimes(td.nodes, t - td.from); for (const n of td.nodes) document.querySelector(`.ky[data-of="${n.id}"][data-key="${n.i}"]`).style.left = `${whoOf(n.id).keys[n.i].t * pps}px`; draw(); return; }
   if (td.kind === 'stay') {
     const h = td.runs[td.i], g = clamp(snap(t, null), td.i && td.side === 'a' ? td.runs[td.i - 1].b : 0, td.side === 'b' ? td.runs[td.i + 1]?.a ?? 36000 : 36000);
     if (td.side === 'a') h.a = Math.min(g, h.b - 0.1); else h.b = Math.max(g, h.a + 0.1);
@@ -548,12 +562,38 @@ $('tl').addEventListener('pointermove', e => {
   } else Object.assign(c, M.trimClip(o, td.kind, snap(t, c.id), lens.get(c.sound) ?? c.out));
   const el = document.querySelector(`[data-clip="${c.id}"]`); el.style.left = `${c.start * pps}px`; el.style.width = `${M.clipLength(c) * pps}px`; if (td.kind !== 'move') wave(el, c);
 });
-for (const n of ['pointerup', 'pointercancel']) $('tl').addEventListener(n, () => { if (!td) return; const m = td.moved; td = null; if (m) { commit(); reschedule(); } });
+for (const n of ['pointerup', 'pointercancel']) $('tl').addEventListener(n, () => { if (!td) return; const m = td.moved, one = td.kind === 'key' && td.one && !td.moved && td; td = null; if (one && picked().length > 1) { sel.nodes = null; pickNodes(one.id, [one.i]); } if (m) { commit(); reschedule(); } });
 $('tl').addEventListener('click', e => {
   const b = e.target.closest('[data-mute],[data-solo]'); if (!b) return;
   const t = track(b.dataset.mute || b.dataset.solo), k = b.dataset.mute ? 'mute' : 'solo'; t[k] = !t[k]; commit();
 });
+$('tl').addEventListener('keydown', e => { const b = e.target.closest('.ky'), k = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!b || (!k && e.key !== 'Enter')) return; e.preventDefault(); e.stopPropagation(); const id = b.dataset.of, i = +b.dataset.key; if (!k || !isPicked(id, i)) pickNodes(id, [i], e); if (k) { shiftTimes(grabNodes(), k * (e.shiftKey ? 1 : 0.1)); commit(); } document.querySelector(`.ky[data-of="${id}"][data-key="${i}"]`)?.focus({ preventScroll: true }); });
 $('tl').addEventListener('focusin', e => { const c = e.target.closest('[data-clip]'); if (c && !td && sel.clip !== c.dataset.clip && e.target.matches(':focus-visible')) { pickClip(c.dataset.clip); document.querySelector(`[data-clip="${c.dataset.clip}"]`)?.focus(); } });
+// ---------- Movement points, one or many ----------
+/** Every selected point: { id, i }. Ctrl or Cmd with a click adds more, and Shift takes all between. */
+const picked = () => (sel.nodes || (sel.key ? [sel.key] : [])).filter(n => whoOf(n.id)?.keys[n.i]);
+const isPicked = (id, i) => picked().some(n => n.id === id && n.i === i);
+function pickNodes(id, is, e = {}) {
+  const old = picked(), all = is.every(i => isPicked(id, i)), mine = is.map(i => ({ id, i })), many = e.ctrlKey || e.metaKey;
+  if (many && all) { const rest = old.filter(n => !(n.id === id && is.includes(n.i))); sel = { who: id, clip: null, key: rest.at(-1) || null, nodes: rest }; }
+  else if (many) sel = { who: id, clip: null, key: mine[0], nodes: [...old.filter(n => !(n.id === id && is.includes(n.i))), ...mine] };
+  else if (e.shiftKey && sel.key?.id === id) { const a = Math.min(sel.key.i, ...is), b = Math.max(sel.key.i, ...is); sel = { who: id, clip: null, key: sel.key, nodes: Array.from({ length: b - a + 1 }, (_, k) => ({ id, i: a + k })) }; }
+  else if (!all || old.length <= is.length) sel = { who: id, clip: null, key: mine[0], nodes: mine };
+  const n = picked().length; refresh(true); say(n > is.length ? `${n} points selected. Drag one and they all move together.` : 'Hold Ctrl and click to select more points, or Shift for all between.');
+}
+/** Moves the points in time, stopping before any that are not selected. */
+function shiftTimes(nodes, by) {
+  let lo = -Infinity, hi = Infinity; const has = new Set(nodes.map(n => `${n.id}:${n.i}`));
+  for (const n of nodes) { const k = whoOf(n.id).keys; if (!n.i) lo = Math.max(lo, -n.t); else if (!has.has(`${n.id}:${n.i - 1}`)) lo = Math.max(lo, k[n.i - 1].t + 0.05 - n.t); if (k[n.i + 1] && !has.has(`${n.id}:${n.i + 1}`)) hi = Math.min(hi, k[n.i + 1].t - 0.05 - n.t); }
+  const d = Math.max(lo, Math.min(hi, by)); for (const n of nodes) whoOf(n.id).keys[n.i].t = n.t + d; return d;
+}
+const grabNodes = () => picked().map(n => ({ ...n, ...(({ t, x, y }) => ({ t, x, y }))(whoOf(n.id).keys[n.i]) }));
+const shiftSpots = (nodes, dx, dy) => { for (const n of nodes) Object.assign(whoOf(n.id).keys[n.i], keepIn(P.room, { x: n.x + dx, y: n.y + dy })); };
+/** The points worth showing on the map: the chosen person's, near this moment, and any that are selected. */
+function mapNodes() {
+  const t = now(); return [P.ear, ...P.tracks].flatMap(w => { const id = w === P.ear ? 'ear' : w.id; if (sel.who !== id && !picked().some(n => n.id === id)) return []; return M.stopsOf(w).map(s => ({ ...s, id, on: s.is.some(i => isPicked(id, i)), c: w === P.ear ? BLUE : COLORS[w.color] })).filter(s => s.on || (sel.who === id && w.keys.length > 1 && (w.keys.length < 30 || Math.abs(s.t - t) < 20))); }).slice(0, 80);
+}
+const nodeName = s => `${s.id === 'ear' ? 'Your' : `${esc(track(s.id).name)}’s`} point at ${clock(s.t)}`;
 function select(id) { if (sel.who === id && !sel.clip && !sel.key) { if (!narrow.matches && $('side').hidden && look !== 'seat') openSide(true); if (id === 'ear' ? tab !== 'ear' : tab !== 'voice') showTab(id === 'ear' ? 'ear' : 'voice'); return; } sel = { who: id, clip: null, key: null }; showTab(id === 'ear' ? 'ear' : 'voice'); refresh(true); }
 function pickClip(id) { sel = { who: clipOf(id)[0].id, clip: id, key: null }; showTab('clip'); refresh(true); }
 
@@ -564,7 +604,7 @@ function splitHere() {
 }
 function duplicate() { const [t, c] = clipOf(sel.clip); if (!c) return say('Select a clip first.'); const n = { ...c, id: M.uid(), start: M.clipEnd(c) }; t.clips.push(n); sel.clip = n.id; commit(); reschedule(); }
 function remove() {
-  if (sel.key) { whoOf(sel.key.id).keys.splice(sel.key.i, 1); sel.key = null; commit('Movement point deleted.'); return; }
+  const pts = picked(); if (pts.length) { for (const n of [...pts].sort((x, y) => y.i - x.i)) whoOf(n.id).keys.splice(n.i, 1); sel.key = sel.nodes = null; commit(pts.length > 1 ? `${pts.length} movement points deleted.` : 'Movement point deleted.'); return; }
   const [t, c] = clipOf(sel.clip); if (!c) return say('Select a clip or a movement point first.');
   t.clips = t.clips.filter(x => x !== c); sel.clip = null; commit('Clip deleted. Undo brings it back.'); reschedule();
 }
@@ -748,11 +788,17 @@ function refresh(full = false) {
 }
 /** Brings a moment into view on the timeline. */
 function showTime(t) { const tl = $('tl'), x = t * pps; if (x < tl.scrollLeft || x > tl.scrollLeft + tl.clientWidth - headW() - 60) tl.scrollLeft = Math.max(0, x - (tl.clientWidth - headW()) / 3); }
+let capOn = true, capText = '';
+/** Captions sit in their own strip, so they never cover the scene. */
+function showCaps() { const any = cues.length > 0; $('capOn').hidden = !any; $('capOn').setAttribute('aria-pressed', capOn); $('cap').hidden = !any || !capOn; measure(); }
 let shown = -1, shownOff = null, cues = [];
-function findCues() { const all = new Map(P.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); cues = P.script ? P.script.lines.filter(l => all.has(l.clip)).map(l => [l, all.get(l.clip)]) : []; }
+function findCues() { const all = new Map(P.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); cues = P.script ? P.script.lines.filter(l => all.has(l.clip)).map(l => [l, all.get(l.clip)]) : []; showCaps(); }
 function frameUi() {
   const cue = cues.find(([, c]) => now() >= c.start - 0.2 && now() < M.clipEnd(c));
-  $('cue').textContent = cue ? `${track(cue[0].track)?.name}: ${cue[0].text}${cue[0].note ? ` [${cue[0].note}]` : ''}` : '';
+  if (cue && capOn) {
+    const [l, c] = cue, u = clamp((now() - c.start) / M.clipLength(c), 0, 1), part = M.captionAt(l.text, u, clamp(Math.floor(($('cap').clientWidth - 130) / 9) * ($('cap').clientHeight > 50 ? 1.8 : 0.9), 28, 130)), who = track(l.track), note = l.note && l.text.startsWith(part) ? ` <i>${esc(l.note)}</i>` : '', html = esc(part) + note;
+    if (html !== capText) { capText = html; $('cue').innerHTML = html; $('cueWho').textContent = who?.name || ''; $('cap').style.setProperty('--c', who ? `light-dark(${COLORS[who.color]},color-mix(in srgb,${COLORS[who.color]} 45%,#fff))` : 'inherit'); }
+  } else if (capText) { capText = ''; $('cue').textContent = $('cueWho').textContent = ''; }
   const off = P.tracks.filter(k => !present(k.id, now())), key = off.map(k => k.id).join();
   if (key !== shownOff) { shownOff = key; $('off').hidden = !off.length; measure(); $('off').innerHTML = `<span>Offstage</span>${off.map(k => `<button data-off="${k.id}" style="--c:${COLORS[k.color]}">${esc(k.name)}</button>`).join('')}`; }
   const t = now(), h = headW(), x = h + t * pps, tl = $('tl');
@@ -764,6 +810,7 @@ let was = false;
 function loop() { const on = playing || recording; if (glide() && !(on || was)) draw(); if (on || was) { draw(); frameUi(); if ((playing || recording) && now() > span() - 5 && !td) { pos = Math.max(pos, now()); rows(); } } was = on; if (clockFrom) tick(); requestAnimationFrame(loop); }
 
 $('play').onclick = toggle; $('start').onclick = () => { seek(0); $('tl').scrollLeft = 0; };
+$('capOn').onclick = () => { capOn = !capOn; keep('captions', capOn ? 1 : 0); showCaps(); frameUi(); };
 $('recM').onclick = () => { if (recMove) { setRecMove(false); halt(); } else setRecMove(true); };
 $('drawM').onclick = () => setDraw(!drawing);
 $('clearM').onclick = () => { const w = whoOf(sel.who), p = M.poseAt(w, now()); Object.assign(w, p, { keys: [] }); sel.key = null; commit('Movement cleared.'); };
@@ -888,6 +935,7 @@ function drawMoves() {
   cueAll = M.cueList(S.scenes[cur]); const todo = cueAll.filter(c => wants(c) && !c.cue.done), ready2 = todo.filter(c => c.t !== null), easy = ready2.filter(spotFor);
   $('mvSum').textContent = !cueAll.length ? 'No directions here. Paste a script with directions in brackets, such as [moves closer to Ben], and each one becomes a move you can act out.' : todo.length ? `${count(todo.length, 'movement')} to act out in this scene.${ready2.length < todo.length ? ' Those without a time still need a recording.' : ''}` : 'Every movement in this scene is done.';
   const slide = [P.ear, ...P.tracks].reduce((n, w) => n + M.drifts(w).length, 0); $('mvDrift').hidden = !slide; $('mvDrift').textContent = `Fix ${count(slide, 'slow slide')}`;
+  const tight = M.crowds(P.tracks, (w, t) => present(w.id, t)).length; $('mvApart').hidden = !tight; $('mvApart').textContent = `Separate people in ${count(tight, 'spot')}`;
   $('mvEasy').hidden = !easy.length; $('mvEasy').textContent = `Do the ${easy.length} clear ${easy.length === 1 ? 'one' : 'ones'} for me`; $('mvNext').hidden = !ready2.length; $('mvAllBox').hidden = !cueAll.length;
   const shown2 = cueAll.filter(c => $('mvAll').checked || c.kind !== 'note' || c.cue.id === cueSel), name = id => esc(track(id)?.name || 'Someone');
   $('moves').innerHTML = shown2.map(c => {
@@ -906,8 +954,9 @@ $('moves').onclick = e => {
 const nextCueSoon = () => { const note = $('msg').textContent; nextCue(); if (cueSel) say(note); };
 $('moves').onchange = e => { const c = cueAll.find(x => x.cue.id === cueSel); if (c && 'mover' in e.target.dataset) { c.cue.who = e.target.value; sel.who = e.target.value; commit(); } };
 $('mvAll').onchange = drawMoves; $('mvNext').onclick = nextCue;
-$('mvEasy').onclick = () => { let n = 0; for (const c of cueAll) { if (!wants(c) || c.cue.done) continue; const s = spotFor(c); if (!s) continue; M.walkTo(track(c.who), c.t, s, { ear: M.poseAt(P.ear, c.t) }); c.cue.done = true; n++; } commit(`${count(n, 'movement')} added. Undo takes them all back.`); };
+$('mvEasy').onclick = () => { let n = 0; for (const c of cueAll) { if (!wants(c) || c.cue.done) continue; const s = spotFor(c); if (!s) continue; M.walkTo(track(c.who), c.t, s, { ear: M.poseAt(P.ear, c.t), way: (p, q) => route(P.room, p, q, 0.45) }); c.cue.done = true; n++; } commit(`${count(n, 'movement')} added. Undo takes them all back.`); };
 $('mvDrift').onclick = () => { [P.ear, ...P.tracks].forEach(M.fixDrift); commit('Fixed. People now stand still until it is time to move.'); };
+$('mvApart').onclick = () => { const n = M.moveApart(P.tracks, (w, t) => present(w.id, t), p => { const q = keepIn(P.room, p, 0.3); return Math.hypot(q.x - p.x, q.y - p.y) < 0.01; }); commit(n ? 'Fixed. Nobody stops inside anybody else now.' : 'There is no space beside them. Drag them apart instead.'); reschedule(); };
 $('mvPlaces').onclick = e => { const n = e.target.dataset.place; if (n === undefined) return; P.places = P.places.filter(p => p.name !== n); commit(`${n} removed from the map.`); };
 
 // ---------- Script ----------
@@ -1143,7 +1192,7 @@ const resize = new ResizeObserver(() => { measure(); pad = goal; draw(); frameUi
   const back = await recall(); let note = 'Your last scene is back.';
   if (!back) { try { await demo(); note = 'This is a sample scene with computer-made voices. Put on headphones and press Play, or start your own from the menu.'; } catch { S = M.newStory(); cur = 0; sel.who = P.tracks[0].id; note = 'Record or upload a voice to begin.'; } }
   if (!whoOf(sel.who)) sel.who = P.tracks[0]?.id || 'ear';
-  openSide(!narrow.matches && kept2('side') !== '0' && innerWidth > 1000, false); if (kept2('dock') !== null) setDock(+kept2('dock'), false); measure(); pad = goal; setLook(['plan', 'orbit', 'seat'].includes(kept2('view')) ? kept2('view') : 'orbit', true);
+  openSide(!narrow.matches && kept2('side') !== '0' && innerWidth > 1000, false); capOn = kept2('captions') !== '0'; if (kept2('dock') !== null) setDock(+kept2('dock'), false); measure(); pad = goal; setLook(['plan', 'orbit', 'seat'].includes(kept2('view')) ? kept2('view') : 'orbit', true);
   showTab(sel.who === 'ear' ? 'ear' : 'voice'); last = ''; commit(note); loadSounds();
 })();
 requestAnimationFrame(loop);
