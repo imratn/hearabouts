@@ -1,5 +1,5 @@
 import { MATERIALS, acoustics, bearing, clarity, createSpace, paths } from './engine.js';
-import { MAX_ROOMS, SHAPES, cellAt, cellsOf, geo, goodShape, groundAt, keepIn, outline, patch, route, seatsOf, settingsOf, wallsOf } from './rooms.js';
+import { MAX_ROOMS, SHAPES, cellAt, cellsOf, doorGoal, doorVoices, doorsMove, geo, goodShape, groundAt, keepIn, moveDoor, outline, patch, restRoom, roomAt, route, seatsOf, settingsOf, wallsOf } from './rooms.js';
 import * as M from './project.js';
 import * as X from './match.js';
 import { durations, gather } from './files.js';
@@ -108,7 +108,10 @@ let ctx, out, space, strips = new Map(), nodes = [], t0 = 0, playing = false, re
 const held = {};                     // things being dragged right now, overriding their movement
 const poseIn = (r, w, t, over) => { const p = over || M.poseAt(w, t), q = keepIn(r, p), g = groundAt(r, q.x, q.y); return { ...q, g, z: clamp(w.z + g, 0.1, r.open ? 6 : r.h - 0.1), f: p.f }; };
 const pose = (id, t) => poseIn(P.room, whoOf(id), t, held[id]);
-const sceneAt = (id, t) => { const e = pose('ear', t); return { room: P.room, ear: e, facing: e.f, voice: pose(id, t) }; };
+/** The room at a moment: its doors swing as the scene plays. */
+const roomNow = (t = now()) => roomAt(P.room, t);
+const doorOf = id => doorVoices(P.room).find(k => k.id === id), voices = () => [...P.tracks, ...doorVoices(P.room)];
+const sceneAt = (id, t) => { const e = pose('ear', t); return { room: roomNow(t), ear: e, facing: e.f, voice: id.startsWith('door:') ? doorOf(id) : pose(id, t) }; };
 const audible = t => !t.mute && (t.solo || !S.cast.some(x => x.solo));
 const FULL = matchMedia('(pointer:coarse)').matches ? 1 : 3; // voices a phone or a computer can play live with every bounce
 const now = () => (playing || recording ? Math.max(0, ctx.currentTime - t0) : pos);
@@ -125,9 +128,9 @@ function audio() {
 function syncAudio(roomToo = true) {
   if (!ctx) return;
   if (!space) space = createSpace(ctx, out);
-  if (roomToo) { space.room(P.room); space.listen(hearing(now())); }
-  for (const [id, s] of strips) if (!track(id)) { s.g.disconnect(); s.v?.remove(); strips.delete(id); }
-  for (const t of P.tracks) {
+  if (roomToo) { space.room(restRoom(P.room)); space.listen(hearing(now())); }
+  for (const [id, s] of strips) if (!track(id) && !doorOf(id)) { s.g.disconnect(); s.v?.remove(); strips.delete(id); }
+  for (const t of voices()) {
     if (!strips.has(t.id)) strips.set(t.id, { g: ctx.createGain(), v: null });
     const on = audible(t) && !(recording && recording.track === t.id);
     strips.get(t.id).g.gain.setTargetAtTime(on ? t.gain : 0, ctx.currentTime, 0.02);
@@ -138,7 +141,7 @@ const speaking = (t, a, b) => t.clips.some(c => c.start < b && M.clipEnd(c) > a)
 /** Gives a place in the room only to people who are speaking, so a large cast costs no more than a small one. */
 function tend() {
   const t = now();
-  for (const k of P.tracks) {
+  for (const k of voices()) {
     const s = strips.get(k.id); if (!s) continue; const want = playing && speaking(k, t - 0.6, t + 0.6);
     if (want && !s.v) {
       const busy = [...strips.values()].filter(x => x.v).length;
@@ -146,14 +149,14 @@ function tend() {
     } else if (!want && s.v) { s.g.disconnect(); s.v.remove(); s.v = null; }
   }
 }
-const hearing = t => { const e = pose('ear', t); return { room: P.room, ear: e, facing: e.f }; };
-function place() { const t = now(); space?.listen(hearing(t)); for (const [id, s] of strips) if (s.v && track(id)) s.v.place(sceneAt(id, t)); }
+const hearing = t => { const e = pose('ear', t); return { room: roomNow(t), ear: e, facing: e.f }; };
+function place() { const t = now(); space?.listen(hearing(t)); for (const [id, s] of strips) if (s.v && (track(id) || doorOf(id))) s.v.place(sceneAt(id, t)); }
 
 /** Starts one clip, with its fades, from project time `from`. `at` maps project time to context time. */
 function startClip(c, clip, to, from, at, until = Infinity) {
-  const end = M.clipEnd(clip); if (end <= from + 0.005 || clip.start >= until || !bank.has(clip.sound)) return null;
+  const end = M.clipEnd(clip), sound = clip.sound.startsWith('door:') ? doorSound(clip.sound) : bank.get(clip.sound)?.buffer; if (end <= from + 0.005 || clip.start >= until || !sound) return null;
   const s = c.createBufferSource(), g = c.createGain(), begin = Math.max(from, clip.start), len = M.clipLength(clip);
-  s.buffer = bank.get(clip.sound).buffer; s.connect(g); g.connect(to);
+  s.buffer = sound; s.connect(g); g.connect(to);
   const level = t => clip.gain * M.fadeAt(clip, t - clip.start);
   g.gain.setValueAtTime(level(begin), at(begin));
   for (const p of [clip.start + clip.fadeIn, end - clip.fadeOut, end].sort((a, b) => a - b)) if (p > begin) g.gain.linearRampToValueAtTime(clip.gain * M.fadeAt({ ...clip }, Math.min(len, p - clip.start)), at(p));
@@ -164,7 +167,7 @@ function silence() { nodes.forEach(n => { try { n.stop(); } catch { /* ended */ 
 function begin(from, until = null) {
   stopAt = until;
   audio(); silence(); t0 = ctx.currentTime + 0.05 - from; playing = true; onward = false; pos = from; tend(); place();
-  for (const t of P.tracks) for (const c of t.clips) { const n = startClip(ctx, c, strips.get(t.id).g, from, x => x + t0); if (n) nodes.push(n); }
+  for (const t of voices()) for (const c of t.clips) { const n = startClip(ctx, c, strips.get(t.id).g, from, x => x + t0); if (n) nodes.push(n); }
   showPlay();
 }
 function halt(where = now()) { if (playing) pos = where; playing = false; onward = false; silence(); tend(); if (recMove) setRecMove(false); showPlay(); refresh(); }
@@ -176,7 +179,7 @@ setInterval(() => {
   if (!playing && !recording) return;
   tend(); place(); const t = now(), end = M.projectEnd(P); if (!playing || recMove) return;
   if (stopAt !== null) { if (t > stopAt) halt(); return; }
-  const more = $('playOn').checked && cur < S.scenes.length - 1, ring = more ? Math.min(1.5, ringOf(P.room)) : 0; // let the room die away before leaving it
+  const more = $('playOn').checked && cur < S.scenes.length - 1, ring = more ? Math.min(1.5, ringOf(restRoom(P.room))) : 0; // let the room die away before leaving it
   if (more && !onward && t > end - 10) { onward = true; loadSounds(cur + 1); }
   if (t > end + 0.3 + ring) { if (more) { const next = cur + 1; openScene(next, { quiet: true }).then(() => { if (cur === next) begin(0); }); } else halt(0); }
 }, 25);
@@ -212,7 +215,7 @@ function draw() { if (look === 'plan') drawPlan(); else drawSolid(); tellWhere()
 const poly2 = l => `M${l.map(([x, y]) => px({ x, y }).map(n => n.toFixed(1)).join(' ')).join('L')}`;
 /** The floors, walls and doors of a divided space. */
 function planRooms() {
-  const r = P.room, g = geo(r); if (g.cells.length < 2) return ''; const s = Math.max(4, 0.12 * map.s);
+  const r = roomNow(), g = geo(r); if (g.cells.length < 2) return ''; const s = Math.max(4, 0.12 * map.s);
   return g.cells.map(c => `<path d="${poly2(c.poly)}Z" fill="${FLOOR[settingsOf(r, c.k).floor]}"/>`).join('') + g.solid.map(w => `<path d="${poly2([w.a, w.b])}" stroke="${DARK}" stroke-width="${s}" stroke-linecap="round"/>`).join('')
     + g.chords.map(c => { const u = (c.open * 95 * Math.PI) / 180, t = [c.t[0] * Math.cos(u) - c.t[1] * Math.sin(u), c.t[0] * Math.sin(u) + c.t[1] * Math.cos(u)]; return `<path d="${poly2([c.p, [c.p[0] + t[0] * c.wide, c.p[1] + t[1] * c.wide]])}" stroke="#8a4f1d" stroke-width="${Math.max(3, s * 0.55)}" stroke-linecap="round"/>`; }).join('')
     + g.cells.map(c => { const [x, y] = px({ x: c.mid[0], y: c.mid[1] }); return `<text x="${x}" y="${y}" text-anchor="middle" fill="${DARK}" fill-opacity=".55" style="font-weight:700">${esc(settingsOf(r, c.k).name)}</text>`; }).join('');
@@ -272,12 +275,12 @@ const shownPeople = t => P.tracks.filter(x => x.id === sel.who || held[x.id] || 
 const speakingNow = (k, t) => audible(k) && (playing || recording) && k.clips.some(c => t >= c.start && t < M.clipEnd(c));
 /** The direct path and the first bounce off each surface, as in the engine. */
 function soundPaths(v, e) {
-  const r = P.room; if ((r.shape || r.splits) && !r.open) return paths({ room: r, voice: v, ear: e, facing: 0 }).filter(p => p.order === 1 && p.pts && p.gain > 1e-3 && !(p.id === 'df' && r.seats)).map(p => p.pts); const out = [], faces = r.open ? [['z', 0]] : [['x', 0], ['x', r.w], ['y', 0], ['y', r.d], ['z', 0], ['z', r.h]];
+  const r = roomNow(); if ((r.shape || r.splits) && !r.open) return paths({ room: r, voice: v, ear: e, facing: 0 }).filter(p => p.order === 1 && p.pts && p.gain > 1e-3 && !(p.id === 'df' && r.seats)).map(p => p.pts); const out = [], faces = r.open ? [['z', 0]] : [['x', 0], ['x', r.w], ['y', 0], ['y', r.d], ['z', 0], ['z', r.h]];
   for (const [ax, wall] of faces) { const p = Math.abs(v[ax] - wall), q = Math.abs(e[ax] - wall), u = p + q ? p / (p + q) : 0.5, hit = {}; for (const k of 'xyz') hit[k] = k === ax ? wall : v[k] + (e[k] - v[k]) * u; out.push([[v.x, v.y, v.z], [hit.x, hit.y, hit.z], [e.x, e.y, e.z]]); }
   return out;
 }
 function drawSolid() {
-  const t = now(), r = P.room, seat = look === 'seat', e = pose('ear', t), ground = w => w.keys.flatMap((k, i) => { const n = w.keys[i + 1], m = n && (r.stage || r.seats) ? Math.ceil(Math.hypot(n.x - k.x, n.y - k.y) / 0.4) : 1; return Array.from({ length: m || 1 }, (_, u) => { const x = n ? k.x + ((n.x - k.x) * u) / m : k.x, y = n ? k.y + ((n.y - k.y) * u) / m : k.y; return [x, y, groundAt(r, x, y) + 0.03]; }); }), lines = [], people = shownPeople(t).map(k => ({ id: k.id, ...pose(k.id, t), color: COLORS[k.color], alpha: present(k.id, t) ? 1 : 0.35, selected: sel.who === k.id, talking: speakingNow(k, t) }));
+  const t = now(), r = roomNow(t), seat = look === 'seat', e = pose('ear', t), ground = w => w.keys.flatMap((k, i) => { const n = w.keys[i + 1], m = n && (r.stage || r.seats) ? Math.ceil(Math.hypot(n.x - k.x, n.y - k.y) / 0.4) : 1; return Array.from({ length: m || 1 }, (_, u) => { const x = n ? k.x + ((n.x - k.x) * u) / m : k.x, y = n ? k.y + ((n.y - k.y) * u) / m : k.y; return [x, y, groundAt(r, x, y) + 0.03]; }); }), lines = [], people = shownPeople(t).map(k => ({ id: k.id, ...pose(k.id, t), color: COLORS[k.color], alpha: present(k.id, t) ? 1 : 0.35, selected: sel.who === k.id, talking: speakingNow(k, t) }));
   if (!seat) for (const w of [P.ear, ...shownPeople(t)]) if (w.keys.length > 1) lines.push({ points: ground(w), color: w === P.ear ? BLUE : COLORS[w.color], width: 1.1 });
   if (stroke) lines.push({ points: stroke.map(p => [p.x, p.y, groundAt(r, p.x, p.y) + 0.04]), color: DARK, width: 2.6 });
   const s = people.find(p => p.selected); if (s && !seat) { for (const points of soundPaths(s, e)) lines.push({ points, color: PALE, alpha: 0.55, width: 0.45 }); const way = route(r, s, e); lines.push({ points: way.map((p, i) => [p.x, p.y, s.z + ((e.z - s.z) * i) / (way.length - 1)]), color: s.color, width: 1 }); }
@@ -414,15 +417,15 @@ const speaker = () => track(sel.who) || P.tracks[0];
 /** A colour for every seat, by how clearly it hears the selected voice. Null when the map is off. */
 function tintsNow() {
   const k = speaker(); if (!$('clear').checked || !k) { tintKey = ''; tints = null; return null; }
-  const v = pose(k.id, now()), key = JSON.stringify([P.room, Math.round(v.x * 4), Math.round(v.y * 4), Math.round(v.z * 10), k.id]); if (key === tintKey || (playing && tints && performance.now() - tintAt < 500)) return tints;
-  tintKey = key; tintAt = performance.now(); const tally = [0, 0, 0]; tints = seatsOf(P.room).map(s => { const c = clarity(P.room, v, { x: s.x, y: s.y, z: s.z + 1.2 }), i = CLEAR.findIndex(x => c >= x[2]); tally[i]++; return CLEAR[i][0]; });
+  const v = pose(k.id, now()), key = JSON.stringify([roomNow(), Math.round(v.x * 4), Math.round(v.y * 4), Math.round(v.z * 10), k.id]); if (key === tintKey || (playing && tints && performance.now() - tintAt < 500)) return tints;
+  tintKey = key; tintAt = performance.now(); const tally = [0, 0, 0]; tints = seatsOf(P.room).map(s => { const c = clarity(roomNow(), v, { x: s.x, y: s.y, z: s.z + 1.2 }), i = CLEAR.findIndex(x => c >= x[2]); tally[i]++; return CLEAR[i][0]; });
   $('legend').innerHTML = CLEAR.map(([c, name], i) => `<li style="--c:${c}">${name}<b>${tally[i]}</b></li>`).join(''); $('legendT').textContent = `How clearly each seat hears ${k.name}`; return tints;
 }
 /** Sits the listener in the seat under a tap, looking at the stage. */
 function sitAt([x, y]) {
   if (look === 'seat' || editing || P.room.open || !P.room.seats) return false; let best = null, close = look === 'plan' ? Math.max(10, 0.4 * map.s) : 22;
   for (const s of seatsOf(P.room)) { const q = look === 'plan' ? { x: px(s)[0], y: px(s)[1] } : solid.screen([s.x, s.y, s.z + 0.5]); if (q.behind) continue; const d = Math.hypot(q.x - x, q.y - y); if (d < close) { close = d; best = s; } }
-  if (!best) return false; P.ear.z = 1.2; setPose('ear', { ...best, f: faceStage(best) }); const k = speaker(), c = k && clarity(P.room, pose(k.id, now()), pose('ear', now())); commit(`You are in row ${best.row}, seat ${best.n}.${k ? ` ${k.name} is ${CLEAR.find(q => c >= q[2])[1].toLowerCase().replace('takes effort', 'an effort to follow')} here.` : ''} Choose My seat to look.`); return true;
+  if (!best) return false; P.ear.z = 1.2; setPose('ear', { ...best, f: faceStage(best) }); const k = speaker(), c = k && clarity(roomNow(), pose(k.id, now()), pose('ear', now())); commit(`You are in row ${best.row}, seat ${best.n}.${k ? ` ${k.name} is ${CLEAR.find(q => c >= q[2])[1].toLowerCase().replace('takes effort', 'an effort to follow')} here.` : ''} Choose My seat to look.`); return true;
 }
 const faceStage = s => { if (!P.room.stage) return s.f; const a = patch(P.room, P.room.stage); return ((Math.atan2(a.x + a.w / 2 - s.x, a.y + a.d / 2 - s.y) * 180) / Math.PI + 360) % 360; };
 const onStage = i => { const a = patch(P.room, P.room.stage), n = Math.max(2, P.tracks.length), u = ((i % 6) + 0.5) / Math.min(6, n); return keepIn(P.room, { x: a.x + a.w * (0.2 + 0.6 * Math.min(1, u)), y: a.y + a.d * (0.45 + 0.18 * (i % 2)) }, 0.3); };
@@ -478,9 +481,13 @@ function addWall() {
   cell = old.length + 1; P.preset = 'custom'; if (!editing) setEdit(true); commit('A new room. Drag the wall by its large dot, turn it by the small one, and slide the door by the orange one.'); syncAudio();
 }
 function dropWall() { const s = P.room.splits.filter((_, i) => i !== cell - 1); cell = 0; newRoom({ splits: s.length ? s : null }, 'Wall removed. The two rooms are one again.'); }
+$('doNow').onclick = () => { const s = P.room.splits[cell - 1], t = now(); swing(cell - 1, t, doorGoal(s, t) > 0.5 ? 0 : 1); }; $('doS').onchange = e => { setCell({ quiet: !e.target.checked }); commit(); syncAudio(); reschedule(); };
 $('addWall').onclick = addWall; $('dropWall').onclick = dropWall; $('rooms').onclick = e => { const b = e.target.closest('[data-cell]'); if (b) { cell = +b.dataset.cell; refresh(); $('rooms').querySelector(`[data-cell="${cell}"]`)?.focus(); } }; $('rName').onchange = e => { setCell({ name: e.target.value.trim().slice(0, 40) }); commit(); };
+/** Says what the door button would do at the playhead. */
+function doorButton() { if (!cell || $('doorBox').hidden || !P.room.splits?.[cell - 1]) return; const t = now(); put2('doNow', `${doorGoal(P.room.splits[cell - 1], t) > 0.5 ? 'Shut' : 'Open'} it at ${clock(t)}`); }
 function showRooms() {
   const r = P.room, l = r.open ? [] : cellsOf(r); if (!l.some(c => c.k === cell)) cell = 0; const many = l.length > 1; $('rooms').hidden = $('rNameBox').hidden = !many; $('doorBox').hidden = !many || !cell; $('addWall').disabled = l.length >= MAX_ROOMS;
+  if (many && cell) { $('doS').checked = !r.splits[cell - 1].quiet; doorButton(); }
   $('rooms').innerHTML = l.map(c => `<button data-cell="${c.k}" aria-pressed="${c.k === cell}"><i style="background:${FLOOR[settingsOf(r, c.k).floor]}"></i>${esc(settingsOf(r, c.k).name)}</button>`).join(''); if (many && document.activeElement !== $('rName')) $('rName').value = settingsOf(r, cell).name; $('matT').hidden = !many; $('matT').textContent = many ? `${settingsOf(r, cell).name} is made of` : '';
 }
 function dropCorner(i) { const c = cornersNow().filter((_, k) => k !== i); if (goodShape(c)) newRoom({ shape: c }, 'Corner removed.'); else say('A room needs at least three corners.'); }
@@ -543,6 +550,7 @@ function rows() {
   $('rows').innerHTML = `<div class="tr rule"><div class="hd" style="cursor:default"></div><div class="ln" id="ruler" style="width:${w}px;flex:none">${ticks}${M.cueList(S.scenes[cur]).filter(c => wants(c) && c.t !== null).map(c => `<button class="qm ${c.cue.done ? 'done' : ''}" data-cue="${c.cue.id}" style="left:${c.t * pps}px" aria-label="Movement: ${esc(c.cue.text)}"></button>`).join('')}</div></div>`
     + P.tracks.map(t => `<div class="tr"><div class="hd ${sel.who === t.id ? 'sel' : ''}" data-who="${t.id}" style="border-left-color:${COLORS[t.color]}"><b>${esc(t.name)}</b><span><button data-mute="${t.id}" aria-pressed="${t.mute}">Mute</button><button data-solo="${t.id}" aria-pressed="${t.solo}">Solo</button></span></div>
       <div class="ln" data-lane="${t.id}" style="width:${w}px;flex:none">${(when.get(t.id) || []).map((h, i) => `<div class="st" data-stay="${i}" data-of="${t.id}" style="left:${h.a * pps}px;width:${(Math.min(h.b, T) - h.a) * pps}px;--c:${COLORS[t.color]}"><s data-side="a"></s><s data-side="b"></s></div>`).join('')}${t.clips.map(c => `<div class="cl ${sel.clip === c.id ? 'sel' : ''}" role="button" tabindex="0" data-clip="${c.id}" aria-label="${esc(bank.get(c.sound)?.name || 'Clip')}, starts at ${c.start.toFixed(1)} seconds" style="left:${c.start * pps}px;width:${Math.max(6, M.clipLength(c) * pps)}px;background:${COLORS[t.color]}"><canvas></canvas><u data-edge="start"></u><u data-edge="end"></u></div>`).join('')}${keys(t, t.id, COLORS[t.color])}</div></div>`).join('')
+    + doorRows(T, w)
     + `<div class="tr you"><div class="hd ${sel.who === 'ear' ? 'sel' : ''}" data-who="ear" style="border-left-color:${BLUE}"><b>You</b></div><div class="ln" style="width:${w}px;flex:none">${keys(P.ear, 'ear', 'var(--ear)')}</div></div>`;
   $('in').style.width = `${headW() + w}px`;
   document.querySelectorAll('[data-clip]').forEach(el => wave(el, clipOf(el.dataset.clip)[1]));
@@ -557,6 +565,16 @@ function wave(el, c) {
     const h = Math.max(1, p * c.gain * M.fadeAt(c, (x / W) * n) * 38); g.fillRect(x, (H - Math.min(H, h)) / 2, 1.4, Math.min(H, h));
   }
 }
+const doorName = i => `Door to ${settingsOf(P.room, i + 1).name}`, doorWord = v => (v < 0.03 ? 'shut' : v > 0.97 ? 'open' : `${Math.round(v * 100)}% open`);
+/** A row for every door that moves: shaded while open, with a point for each time it opens or shuts. */
+function doorRows(T, w) {
+  if (P.room.open) return ''; return geo(P.room).chords.map(c => { const s = P.room.splits[c.i], l = s.moves || []; if (!l.length) return ''; const runs = [{ t: 0, open: s.open }, ...l];
+    return `<div class="tr you door"><div class="hd" data-doorhd="${c.i}"><b>${esc(doorName(c.i))}</b></div><div class="ln" style="width:${w}px;flex:none">${runs.map((k, j) => `<div class="op" style="left:${k.t * pps}px;width:${Math.max(0, (runs[j + 1]?.t ?? T) - k.t) * pps}px;opacity:${k.open}"></div>`).join('')}${l.map((k, j) => `<button class="ky ${sel.door?.i === c.i && sel.door.j === j ? 'sel' : ''}" data-door="${c.i}" data-at="${j}" style="left:${k.t * pps}px;--c:light-dark(#8a4f1d,#e0a062)" title="${doorWord(k.open)}" aria-label="${esc(doorName(c.i))}: ${doorWord(k.open)} at ${k.t.toFixed(1)} seconds"></button>`).join('')}</div></div>`; }).join('');
+}
+const setMoves = (i, moves) => { P.room.splits = P.room.splits.map((s, k) => (k === i ? { ...s, moves } : s)); };
+/** Opens or shuts a door at time t, and says so. */
+function swing(i, t, open, note) { Object.assign(P.room, moveDoor(P.room, i, t, open)); const j = P.room.splits[i].moves.findIndex(k => Math.abs(k.t - Math.max(0, t)) < 1e-6); sel = { who: sel.who, clip: null, key: null, door: { i, j } }; commit(note || `${doorName(i)} is ${doorWord(open)} from ${clock(t)}. Drag its point on the timeline to change when.`); syncAudio(); reschedule(); }
+function dragDoor(i, j, t) { const l = P.room.splits[i].moves, k = clamp(t, j ? l[j - 1].t + 0.1 : 0, l[j + 1] ? l[j + 1].t - 0.1 : 1e5); setMoves(i, l.map((q, n) => (n === j ? { ...q, t: k } : q))); return k; }
 let td = null;
 const tAt = e => (e.clientX - $('in').getBoundingClientRect().left - headW()) / pps;
 $('tl').addEventListener('pointerdown', e => {
@@ -564,6 +582,8 @@ $('tl').addEventListener('pointerdown', e => {
   if (q('[data-cue]')) { e.preventDefault(); return pickCue(q('[data-cue]').dataset.cue); }
   if (q('#ruler')) { td = { kind: 'seek' }; seek(tAt(e)); }
   else if (q('[data-side]')) { const b = q('[data-stay]'), id = b.dataset.of; if (sel.who !== id) select(id); td = { kind: 'stay', id, i: +b.dataset.stay, side: q('[data-side]').dataset.side, runs: when.get(id).map(h => ({ ...h })) }; }
+  else if (q('[data-door]')) { const b = q('[data-door]'), i = +b.dataset.door, j = +b.dataset.at; sel = { who: sel.who, clip: null, key: null, door: { i, j } }; refresh(true); td = { kind: 'door', i, j, off: tAt(e) - P.room.splits[i].moves[j].t }; document.querySelector(`[data-door="${i}"][data-at="${j}"]`)?.focus({ preventScroll: true }); }
+  else if (q('[data-doorhd]')) { cell = +q('[data-doorhd]').dataset.doorhd + 1; showTab('room'); openSide(true); refresh(); $('doorBox').scrollIntoView({ block: 'center' }); return; }
   else if (q('[data-key]')) { const b = q('[data-key]'), id = b.dataset.of, i = +b.dataset.key; pickNodes(id, [i], e); td = { kind: 'key', id, i, from: tAt(e), nodes: grabNodes(), one: !(e.ctrlKey || e.metaKey || e.shiftKey) }; document.querySelector(`.ky[data-of="${id}"][data-key="${i}"]`)?.focus({ preventScroll: true }); }
   else if (q('[data-clip]')) { const id = q('[data-clip]').dataset.clip, [t, c] = clipOf(id); pickClip(id); td = { kind: q('[data-edge]')?.dataset.edge || 'move', id, from: tAt(e), orig: { ...c }, track: t.id }; }
   else if (q('[data-who]') && !q('button')) return select(q('[data-who]').dataset.who);
@@ -577,6 +597,7 @@ $('tl').addEventListener('pointermove', e => {
   if (td.kind === 'seek') return seek(t);
   td.moved = true;
   if (td.kind === 'key') { shiftTimes(td.nodes, t - td.from); for (const n of td.nodes) document.querySelector(`.ky[data-of="${n.id}"][data-key="${n.i}"]`).style.left = `${whoOf(n.id).keys[n.i].t * pps}px`; draw(); return; }
+  if (td.kind === 'door') { dragDoor(td.i, td.j, t - td.off); rows(); document.querySelector(`[data-door="${td.i}"][data-at="${td.j}"]`)?.focus({ preventScroll: true }); draw(); return; }
   if (td.kind === 'stay') {
     const h = td.runs[td.i], g = clamp(snap(t, null), td.i && td.side === 'a' ? td.runs[td.i - 1].b : 0, td.side === 'b' ? td.runs[td.i + 1]?.a ?? 36000 : 36000);
     if (td.side === 'a') h.a = Math.min(g, h.b - 0.1); else h.b = Math.max(g, h.a + 0.1);
@@ -591,12 +612,12 @@ $('tl').addEventListener('pointermove', e => {
   } else Object.assign(c, M.trimClip(o, td.kind, snap(t, c.id), lens.get(c.sound) ?? c.out));
   const el = document.querySelector(`[data-clip="${c.id}"]`); el.style.left = `${c.start * pps}px`; el.style.width = `${M.clipLength(c) * pps}px`; if (td.kind !== 'move') wave(el, c);
 });
-for (const n of ['pointerup', 'pointercancel']) $('tl').addEventListener(n, () => { if (!td) return; const m = td.moved, one = td.kind === 'key' && td.one && !td.moved && td; td = null; if (one && picked().length > 1) { sel.nodes = null; pickNodes(one.id, [one.i]); } if (m) { commit(); reschedule(); } });
+for (const n of ['pointerup', 'pointercancel']) $('tl').addEventListener(n, () => { if (!td) return; const m = td.moved, dr = td.kind === 'door' && td, one = td.kind === 'key' && td.one && !td.moved && td; td = null; if (one && picked().length > 1) { sel.nodes = null; pickNodes(one.id, [one.i]); } if (m) { commit(); syncAudio(); reschedule(); if (dr) document.querySelector(`[data-door="${dr.i}"][data-at="${dr.j}"]`)?.focus({ preventScroll: true }); } });
 $('tl').addEventListener('click', e => {
   const b = e.target.closest('[data-mute],[data-solo]'); if (!b) return;
   const t = track(b.dataset.mute || b.dataset.solo), k = b.dataset.mute ? 'mute' : 'solo'; t[k] = !t[k]; commit();
 });
-$('tl').addEventListener('keydown', e => { const b = e.target.closest('.ky'), k = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!b || (!k && e.key !== 'Enter')) return; e.preventDefault(); e.stopPropagation(); const id = b.dataset.of, i = +b.dataset.key; if (!k || !isPicked(id, i)) pickNodes(id, [i], e); if (k) { shiftTimes(grabNodes(), k * (e.shiftKey ? 1 : 0.1)); commit(); } document.querySelector(`.ky[data-of="${id}"][data-key="${i}"]`)?.focus({ preventScroll: true }); });
+$('tl').addEventListener('keydown', e => { const b = e.target.closest('.ky'), k = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!b || (!k && e.key !== 'Enter')) return; e.preventDefault(); e.stopPropagation(); if (b.dataset.door) { const i = +b.dataset.door, j = +b.dataset.at; sel = { who: sel.who, clip: null, key: null, door: { i, j } }; if (k) dragDoor(i, j, P.room.splits[i].moves[j].t + k * (e.shiftKey ? 1 : 0.1)); commit(); syncAudio(); document.querySelector(`[data-door="${i}"][data-at="${j}"]`)?.focus({ preventScroll: true }); return; } const id = b.dataset.of, i = +b.dataset.key; if (!k || !isPicked(id, i)) pickNodes(id, [i], e); if (k) { shiftTimes(grabNodes(), k * (e.shiftKey ? 1 : 0.1)); commit(); } document.querySelector(`.ky[data-of="${id}"][data-key="${i}"]`)?.focus({ preventScroll: true }); });
 $('tl').addEventListener('focusin', e => { const c = e.target.closest('[data-clip]'); if (c && !td && sel.clip !== c.dataset.clip && e.target.matches(':focus-visible')) { pickClip(c.dataset.clip); document.querySelector(`[data-clip="${c.dataset.clip}"]`)?.focus(); } });
 // ---------- Movement points, one or many ----------
 /** Every selected point: { id, i }. Ctrl or Cmd with a click adds more, and Shift takes all between. */
@@ -633,6 +654,7 @@ function splitHere() {
 }
 function duplicate() { const [t, c] = clipOf(sel.clip); if (!c) return say('Select a clip first.'); const n = { ...c, id: M.uid(), start: M.clipEnd(c) }; t.clips.push(n); sel.clip = n.id; commit(); reschedule(); }
 function remove() {
+  if (sel.door) { const { i, j } = sel.door; sel.door = null; setMoves(i, (P.room.splits[i]?.moves || []).filter((_, k) => k !== j)); commit('The door no longer moves there.'); syncAudio(); reschedule(); return; }
   const pts = picked(); if (pts.length) { for (const n of [...pts].sort((x, y) => y.i - x.i)) whoOf(n.id).keys.splice(n.i, 1); sel.key = sel.nodes = null; commit(pts.length > 1 ? `${pts.length} movement points deleted.` : 'Movement point deleted.'); return; }
   const [t, c] = clipOf(sel.clip); if (!c) return say('Select a clip or a movement point first.');
   t.clips = t.clips.filter(x => x !== c); sel.clip = null; commit('Clip deleted. Undo brings it back.'); reschedule();
@@ -717,11 +739,18 @@ async function stopRecording() {
   if (c) { pos = r.over ? r.from : M.clipEnd(c); commit(`Recorded ${M.clipLength(c).toFixed(1)} seconds.`); }
   showTab('voice'); syncAudio(false); refresh(true);
 }
+/** The sounds a door makes: a latch and a creak as it opens, a creak and a thud as it shuts. */
+const doorBuffers = new Map();
+function doorSound(id) { if (!doorBuffers.has(id)) { const x = synth(id), b = new AudioBuffer({ length: x.length, numberOfChannels: 1, sampleRate: M.RATE }); b.copyToChannel(x, 0); doorBuffers.set(id, b); } return doorBuffers.get(id); }
 function synth(kind) {
   const x = new Float32Array(M.RATE * (kind === 'steps' ? 4.2 : 2.4)), N = () => Math.random() * 2 - 1;
   const hit = (s, f, len = 0.25) => { const o = Math.floor(s * M.RATE); for (let i = 0; i < len * M.RATE && o + i < x.length; i++) x[o + i] += f(i / M.RATE); };
   if (kind === 'knock') for (const t of [0.05, 0.27, 0.49, 1.25, 1.47]) hit(t, s => Math.exp(-s * 60) * (Math.sin(s * 1194) + 0.6 * Math.sin(s * 2702)) * 0.6 + Math.exp(-s * 500) * N() * 0.5);
-  else if (kind === 'clap') for (const t of [0.05, 0.85, 1.65]) hit(t, s => (Math.exp(-s * 160) + (s > 0.006 ? 0.5 * Math.exp(-(s - 0.006) * 220) : 0)) * N() * 0.8);
+  else if (kind.startsWith('door:')) {
+    const latch = (t, g) => { hit(t, s => g * (Math.exp(-s * 420) * N() * 0.5 + Math.exp(-s * 150) * Math.sin(s * 15400) * 0.22 + Math.exp(-s * 210) * Math.sin(s * 9100) * 0.25), 0.08); hit(t + 0.045, s => g * 0.7 * (Math.exp(-s * 380) * N() * 0.5 + Math.exp(-s * 170) * Math.sin(s * 11800) * 0.2), 0.08); };
+    const creak = (t, len, g, lo, hi) => { let ph = 0, y1 = 0, y2 = 0; hit(t, s => { const u = s / len, f = lo + (hi - lo) * u + 6 * Math.sin(s * 23); ph += f / M.RATE; let e = 0; if (ph >= 1) { ph -= 1; e = 0.7 + Math.random() * 0.6; } const r = 0.985, w = 2 * Math.PI * (640 + 260 * u) / M.RATE, y = e + 2 * r * Math.cos(w) * y1 - r * r * y2; y2 = y1; y1 = y; return g * y * Math.sin(Math.PI * Math.min(1, u)) ** 0.7 * 0.16; }, len); };
+    if (kind === 'door:open') { latch(0.02, 0.9); creak(0.14, 0.62, 0.5, 38, 74); } else if (kind === 'door:shut') { creak(0.02, 0.5, 0.35, 66, 40); let lp = 0; hit(0.66, s => { lp += 0.09 * (N() - lp); return Math.exp(-s * 26) * Math.sin(s * 2 * Math.PI * 82) * 0.62 + Math.exp(-s * 45) * Math.sin(s * 2 * Math.PI * 171) * 0.3 + Math.exp(-s * 60) * lp * 1.6; }, 0.35); latch(0.68, 0.75); } else creak(0.02, 0.62, 0.45, 40, 62);
+  } else if (kind === 'clap') for (const t of [0.05, 0.85, 1.65]) hit(t, s => (Math.exp(-s * 160) + (s > 0.006 ? 0.5 * Math.exp(-(s - 0.006) * 220) : 0)) * N() * 0.8);
   else for (let i = 0; i < 7; i++) { let lp = 0; const g = 0.8 + Math.random() * 0.3; for (const [d, a] of [[0, 1], [0.09, 0.5]]) hit(0.05 + i * 0.58 + d, s => { lp += 0.12 * (N() - lp); return g * a * (Math.exp(-s * 45) * lp * 2.4 + Math.exp(-s * 70) * Math.sin(s * 560) * 0.5); }, 0.15); }
   return x;
 }
@@ -809,9 +838,9 @@ function refresh(full = false) {
   for (const id of ['h', 'walls', 'ceiling', 'furnish']) $(id).disabled = P.room.open;
   { const r = P.room, own = r.shape ? Object.entries(SHAPES).find(([, s]) => JSON.stringify(s.shape) === JSON.stringify(r.shape))?.[0] || 'own' : 'box', n = seatsOf(r).length; $('shape').value = own; $('hasStage').checked = !!r.stage; $('hasSeats').checked = !!r.seats; $('stBox').hidden = !r.stage; $('seBox').hidden = !r.seats; $('takePlaces').hidden = !r.stage && !n; $('seN').textContent = n ? `${n} seats. Tap one to listen from it.` : 'No room for seats here. Make their area larger, or move it.'; $('legendBox').hidden = !$('clear').checked || !r.seats || r.open; $('indoor').hidden = r.open; }
   $('preset').value = P.preset; $('detail').value = P.detail;
-  const rt = acoustics(P.room, cell).rt[1]; $('echo').textContent = P.room.open ? 'No walls, so only the ground reflects sound.' : `Sound in this room takes ${rt.toFixed(rt < 1 ? 2 : 1)} seconds to die away.`;
+  const rt = acoustics(restRoom(P.room), cell).rt[1]; $('echo').textContent = P.room.open ? 'No walls, so only the ground reflects sound.' : `Sound in this room takes ${rt.toFixed(rt < 1 ? 2 : 1)} seconds to die away.`;
   $('undo').disabled = !history.length; $('redo').disabled = !future.length;
-  $('dup').hidden = !c; $('del').hidden = !c && !sel.key; $('clearM').hidden = !whoOf(sel.who)?.keys.length;
+  $('dup').hidden = !c; if (sel.door && !P.room.splits?.[sel.door.i]?.moves?.[sel.door.j]) sel.door = null; $('del').hidden = !c && !sel.key && !sel.door; $('clearM').hidden = !whoOf(sel.who)?.keys.length;
   if (full) { rows(); syncAudio(false); goals(); findCues(); drawMoves(); $('mvPlaces').innerHTML = P.places?.length ? `<span class="quiet">On the map:</span>${P.places.map(p => `<button data-place="${esc(p.name)}" aria-label="Remove ${esc(p.name)} from the map">${esc(p.name)} ×</button>`).join('')}` : ''; }
   draw(); frameUi();
 }
@@ -831,6 +860,7 @@ function showCaps() { const any = cues.length > 0; $('capOn').hidden = !any; $('
 let shown = -1, shownOff = null, cues = [];
 function findCues() { const all = new Map(P.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); cues = P.script ? P.script.lines.filter(l => all.has(l.clip)).map(l => [l, all.get(l.clip)]) : []; acts = M.directions(S.scenes[cur]); showCaps(); }
 function frameUi() {
+  doorButton();
   if (capOn && cues.length) {
     const t2 = now(), cue = cues.find(([, c]) => t2 >= c.start - 0.2 && t2 < M.clipEnd(c)), who = cue && track(cue[0].track), d = acts.find(x => t2 >= x.t && t2 < x.end);
     if (put2('cueWho', who?.name || '') && who) $('cap').style.setProperty('--c', `light-dark(${COLORS[who.color]},color-mix(in srgb,${COLORS[who.color]} 45%,#fff))`);
@@ -868,16 +898,16 @@ const STEP = 60; // seconds rendered at a time, so an hour-long scene never has 
 const ringOf = room => Math.min(8, Math.max(...cellsOf(room).flatMap(c => acoustics(room, c.k ?? 0).rt))) + 0.1;
 /** Renders one scene as a run of [left, right] pieces. Each piece's echoes are carried into the next. */
 async function* renderScene(i, size = STEP) {
-  const scene = S.scenes[i], { room } = scene, end = M.projectEnd(scene), tailN = Math.ceil(ringOf(room) * M.RATE); let carry = [new Float32Array(tailN), new Float32Array(tailN)];
+  const scene = S.scenes[i], { room } = scene, rest = restRoom(room), end = M.projectEnd(scene), tailN = Math.ceil(ringOf(rest) * M.RATE); let carry = [new Float32Array(tailN), new Float32Array(tailN)];
   await loadSounds(i);
   for (let a = 0; a < end; a += size) {
     const b = Math.min(end, a + size), n = Math.round((b - a) * M.RATE), c = new OfflineAudioContext(2, n + tailN, M.RATE), master = c.createGain(); master.gain.value = S.volume; master.connect(c.destination);
-    const sp = createSpace(c, master, { detail: 'full' }); sp.room(room); { const n = scene.ear.keys.length ? Math.ceil((b - a) * 40) + 1 : 1; sp.listenAlong(Array.from({ length: n }, (_, k) => { const e = poseIn(room, scene.ear, n > 1 ? a + (k / (n - 1)) * (b - a) : a); return { room, ear: e, facing: e.f }; }), b - a); }
-    for (const t of scene.tracks) {
+    const sp = createSpace(c, master, { detail: 'full' }); sp.room(rest); const swing = doorsMove(room, a, b); { const n = scene.ear.keys.length || swing ? Math.ceil((b - a) * 40) + 1 : 1; sp.listenAlong(Array.from({ length: n }, (_, k) => { const at = n > 1 ? a + (k / (n - 1)) * (b - a) : a, e = poseIn(room, scene.ear, at); return { room: roomAt(room, at), ear: e, facing: e.f }; }), b - a); }
+    for (const t of [...scene.tracks, ...doorVoices(room)]) {
       if (!audible(t) || !speaking(t, a, b)) continue;
       const v = sp.voice(), g = c.createGain(); g.gain.value = t.gain; g.connect(v.input);
-      const steps = t.keys.length || scene.ear.keys.length ? Math.ceil((b - a) * 40) + 1 : 1;
-      v.automate(Array.from({ length: steps }, (_, k) => { const at = steps > 1 ? a + (k / (steps - 1)) * (b - a) : a, e = poseIn(room, scene.ear, at); return { room, ear: e, facing: e.f, voice: poseIn(room, t, at) }; }), b - a);
+      const steps = t.keys.length || scene.ear.keys.length || swing ? Math.ceil((b - a) * 40) + 1 : 1;
+      v.automate(Array.from({ length: steps }, (_, k) => { const at = steps > 1 ? a + (k / (steps - 1)) * (b - a) : a, e = poseIn(room, scene.ear, at); return { room: roomAt(room, at), ear: e, facing: e.f, voice: t.id.startsWith('door:') ? t : poseIn(room, t, at) }; }), b - a);
       for (const k of t.clips) startClip(c, k, g, a, x => x - a, b);
     }
     const buf = await c.startRendering(), out2 = [0, 1].map(ch => { const d = buf.getChannelData(ch); for (let k = 0; k < tailN; k++) d[k] += carry[ch][k]; return d; });
@@ -949,7 +979,18 @@ $('new').onclick = () => blank('New story. Undo brings the last one back.');
 
 // ---------- Moves: acting out the directions ----------
 let cueAll = [], cueSel = null, aim = null; // aim: the next click on the map says where someone goes
-const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`, wants = c => M.isMove(c.kind);
+const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`, inDoors = () => !P.room.open && geo(P.room).chords.length > 0, doorOnly = c => c.door !== null && !M.isMove(c.kind), wants = c => M.isMove(c.kind) || (doorOnly(c) && inDoors());
+/** Which door a direction means: one it names, or the nearest to whoever moves it. */
+function doorFor(c) {
+  const l = P.room.open ? [] : geo(P.room).chords, low = c.cue.text.toLowerCase(); if (!l.length || c.t === null) return null;
+  const named = l.find(h => h.sides.some(k => k && low.includes(settingsOf(P.room, k).name.toLowerCase()))); if (named) return named; const w = track(c.who) || P.ear, q = M.poseAt(w, c.t); return l.reduce((x, h) => (Math.hypot(h.c[0] - q.x, h.c[1] - q.y) < Math.hypot(x.c[0] - q.x, x.c[1] - q.y) ? h : x));
+}
+/** Moves the door a direction speaks of, or adds only its sound where there is no door in the scene. */
+function doDoor(c, t = c.t, quietly = false) {
+  const h = doorFor(c); if (h && Math.abs(doorGoal(P.room.splits[h.i], t) - c.door) < 0.02) { if (!quietly) say(`${doorName(h.i)} is already ${doorWord(c.door)}.`); return; }
+  if (h) { Object.assign(P.room, moveDoor(P.room, h.i, t, c.door)); if (!quietly) say(`${doorName(h.i)} is ${doorWord(c.door)} from ${clock(t)}.`); return; }
+  const w = track(c.who) || P.tracks[0]; if (!w) return; const was = sel; drop1(c.door ? 'Door opening' : 'Door shutting', synth(c.door ? 'door:open' : 'door:shut'), w, t, false, false); sel = was; if (!quietly) say(`Added the sound of a door ${c.door ? 'opening' : 'shutting'}, where ${w.name} is.`);
+}
 const placeNamed = n => {
   const p = P.places.find(q => q.name === n); if (p) return p; const l = P.room.open ? [] : cellsOf(P.room); if (l.length < 2) return undefined;
   const plain = s => s.toLowerCase().replace(/^(his|her|their|the)\s+/, ''), c = l.find(q => plain(settingsOf(P.room, q.k).name) === plain(n)); return c && { name: n, x: c.mid[0], y: c.mid[1] }; // a room of that name
@@ -964,6 +1005,7 @@ function spotFor(c) {
 function setAim(a) { aim = a; $('view').classList.toggle('draw', !!a); if (a) { if (drawing) setDraw(false); if (recMove) setRecMove(false); say(a.place ? `Click where the ${a.place} is.` : `Click where ${track(a.cue.who).name} goes.`); } }
 function act(c, spot, note) {
   const w = track(c.who), secs = M.walkTo(w, c.t, keepIn(P.room, spot, 0.3), { ear: M.poseAt(P.ear, c.t), way: (p, q) => route(P.room, p, q, 0.45) }); c.cue.done = true;
+  if (c.door !== null && inDoors()) { doDoor(c, c.t + secs, true); syncAudio(); }
   setAim(null); commit(note || (secs ? `${w.name} walks there in ${secs.toFixed(1)} seconds, from ${clock(c.t)}.` : `${w.name} is already there.`));
 }
 function pickCue(id, move = true) {
@@ -972,29 +1014,31 @@ function pickCue(id, move = true) {
 }
 function nextCue() { const l = cueAll.filter(wants), i = l.findIndex(c => c.cue.id === cueSel), n = [...l.slice(i + 1), ...l.slice(0, i + 1)].find(c => !c.cue.done && c.t !== null); if (n) pickCue(n.cue.id); else { cueSel = null; refresh(true); say('Every movement in this scene is done.'); } }
 function drawMoves() {
-  cueAll = M.cueList(S.scenes[cur]); const todo = cueAll.filter(c => wants(c) && !c.cue.done), ready2 = todo.filter(c => c.t !== null), easy = ready2.filter(spotFor);
+  cueAll = M.cueList(S.scenes[cur]); const todo = cueAll.filter(c => wants(c) && !c.cue.done), ready2 = todo.filter(c => c.t !== null), easy = ready2.filter(c => doorOnly(c) || spotFor(c));
   $('mvSum').textContent = !cueAll.length ? 'No directions here. Paste a script with directions in brackets, such as [moves closer to Ben], and each one becomes a move you can act out.' : todo.length ? `${count(todo.length, 'movement')} to act out in this scene.${ready2.length < todo.length ? ' Those without a time still need a recording.' : ''}` : 'Every movement in this scene is done.';
   const slide = [P.ear, ...P.tracks].reduce((n, w) => n + M.drifts(w).length, 0); $('mvDrift').hidden = !slide; $('mvDrift').textContent = `Fix ${count(slide, 'slow slide')}`;
   const tight = M.crowds(P.tracks, (w, t) => present(w.id, t)).length; $('mvApart').hidden = !tight; $('mvApart').textContent = `Separate people in ${count(tight, 'spot')}`;
   $('mvEasy').hidden = !easy.length; $('mvEasy').textContent = `Do the ${easy.length} clear ${easy.length === 1 ? 'one' : 'ones'} for me`; $('mvNext').hidden = !ready2.length; $('mvAllBox').hidden = !cueAll.length;
   const shown2 = cueAll.filter(c => $('mvAll').checked || c.kind !== 'note' || c.cue.id === cueSel), name = id => esc(track(id)?.name || 'Someone');
   $('moves').innerHTML = shown2.map(c => {
-    const open = c.cue.id === cueSel, spot = spotFor(c), fixed = c.kind === 'arrives' || c.kind === 'leaves', state = c.cue.done || fixed ? 'done' : wants(c) ? 'todo' : 'note';
+    const open = c.cue.id === cueSel, spot = spotFor(c), fixed = c.kind === 'arrives' || c.kind === 'leaves', state = c.cue.done || (fixed && !wants(c)) ? 'done' : wants(c) ? 'todo' : 'note';
+    const dh = c.door === null ? null : doorFor(c), doorB = c.door === null ? '' : `<button ${doorOnly(c) && !c.cue.done ? 'class="main"' : ''} data-do="door">${dh ? `${c.door ? 'Open' : 'Shut'} the ${esc(doorName(dh.i).toLowerCase().replace(settingsOf(P.room, dh.i + 1).name.toLowerCase(), settingsOf(P.room, dh.i + 1).name))}` : `Add the sound of a door ${c.door ? 'opening' : 'shutting'}`}</button>`;
     const does = c.kind === 'person' ? `Walk to ${name(c.target)}` : c.kind === 'place' ? `Walk to the ${esc(c.place)}` : '';
     return `<li class="${state} ${open ? 'open' : ''}"><button data-cue="${c.cue.id}" aria-expanded="${open}"><i>${c.t === null ? '–' : clock(c.t)}</i><span>${name(c.who)}: ${esc(c.cue.text)}</span></button>${open ? `<div>${c.t === null ? '<p class="quiet">Add a recording for this line first, so the move has a time.</p>'
-      : fixed ? `<p class="quiet">Already set: ${name(c.who)} ${c.kind === 'arrives' ? 'comes in' : 'goes out'} here. Drag the shaded band on the timeline to change it.</p>`
-        : `<label class="f">Who moves<select data-mover>${P.tracks.map(t => `<option value="${t.id}" ${t.id === c.who ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label><div class="row">${spot ? `<button class="main" data-do="go">${does}</button>` : c.kind === 'place' ? `<button class="main" data-do="where">Show where the ${esc(c.place)} is</button>` : ''}<button ${spot || c.kind === 'place' ? '' : 'class="main"'} data-do="spot">Choose a spot</button><button data-do="play">Play from here</button><button data-do="skip">${c.cue.done ? 'Not done' : 'Skip'}</button></div>`}</div>` : ''}</li>`;
+      : fixed ? `<p class="quiet">Already set: ${name(c.who)} ${c.kind === 'arrives' ? 'comes in' : 'goes out'} here. Drag the shaded band on the timeline to change it.</p>${doorB ? `<div class="row">${doorB}</div>` : ''}`
+      : c.kind === 'door' ? `<div class="row">${doorB}<button data-do="play">Play from here</button><button data-do="skip">${c.cue.done ? 'Not done' : 'Skip'}</button></div>`
+        : `<label class="f">Who moves<select data-mover>${P.tracks.map(t => `<option value="${t.id}" ${t.id === c.who ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label><div class="row">${spot ? `<button class="main" data-do="go">${does}</button>` : c.kind === 'place' ? `<button class="main" data-do="where">Show where the ${esc(c.place)} is</button>` : ''}<button ${spot || c.kind === 'place' ? '' : 'class="main"'} data-do="spot">Choose a spot</button>${doorB}<button data-do="play">Play from here</button><button data-do="skip">${c.cue.done ? 'Not done' : 'Skip'}</button></div>`}</div>` : ''}</li>`;
   }).join('');
 }
 $('moves').onclick = e => {
   const b = e.target.closest('[data-cue]'); if (b) { if (b.dataset.cue === cueSel) { cueSel = null; setAim(null); refresh(true); } else pickCue(b.dataset.cue); return; }
   const d = e.target.dataset.do, c = cueAll.find(x => x.cue.id === cueSel); if (!d || !c) return;
-  if (d === 'go') { act(c, spotFor(c)); nextCueSoon(); } else if (d === 'where') setAim({ cue: c, place: c.place }); else if (d === 'spot') setAim({ cue: c }); else if (d === 'play') begin(Math.max(0, c.t - 1)); else { c.cue.done = !c.cue.done; commit(); if (c.cue.done) nextCue(); }
+  if (d === 'door') { doDoor(c); if (doorOnly(c)) c.cue.done = true; commit($('msg').textContent); syncAudio(); reschedule(); if (doorOnly(c)) nextCueSoon(); } else if (d === 'go') { act(c, spotFor(c)); nextCueSoon(); } else if (d === 'where') setAim({ cue: c, place: c.place }); else if (d === 'spot') setAim({ cue: c }); else if (d === 'play') begin(Math.max(0, c.t - 1)); else { c.cue.done = !c.cue.done; commit(); if (c.cue.done) nextCue(); }
 };
 const nextCueSoon = () => { const note = $('msg').textContent; nextCue(); if (cueSel) say(note); };
 $('moves').onchange = e => { const c = cueAll.find(x => x.cue.id === cueSel); if (c && 'mover' in e.target.dataset) { c.cue.who = e.target.value; sel.who = e.target.value; commit(); } };
 $('mvAll').onchange = drawMoves; $('mvNext').onclick = nextCue;
-$('mvEasy').onclick = () => { let n = 0; for (const c of cueAll) { if (!wants(c) || c.cue.done) continue; const s = spotFor(c); if (!s) continue; M.walkTo(track(c.who), c.t, s, { ear: M.poseAt(P.ear, c.t), way: (p, q) => route(P.room, p, q, 0.45) }); c.cue.done = true; n++; } commit(`${count(n, 'movement')} added. Undo takes them all back.`); };
+$('mvEasy').onclick = () => { let n = 0; for (const c of cueAll) { if (!wants(c) || c.cue.done || c.t === null) continue; if (doorOnly(c)) { doDoor(c, c.t, true); c.cue.done = true; n++; continue; } const s = spotFor(c); if (!s) continue; const secs = M.walkTo(track(c.who), c.t, s, { ear: M.poseAt(P.ear, c.t), way: (p, q) => route(P.room, p, q, 0.45) }); if (c.door !== null && inDoors()) doDoor(c, c.t + secs, true); c.cue.done = true; n++; } commit(`${count(n, 'movement')} added. Undo takes them all back.`); };
 $('mvDrift').onclick = () => { [P.ear, ...P.tracks].forEach(M.fixDrift); commit('Fixed. People now stand still until it is time to move.'); };
 $('mvApart').onclick = () => { const n = M.moveApart(P.tracks, (w, t) => present(w.id, t), p => { const q = keepIn(P.room, p, 0.3); return Math.hypot(q.x - p.x, q.y - p.y) < 0.01; }); commit(n ? 'Fixed. Nobody stops inside anybody else now.' : 'There is no space beside them. Drag them apart instead.'); reschedule(); };
 $('mvPlaces').onclick = e => { const n = e.target.dataset.place; if (n === undefined) return; P.places = P.places.filter(p => p.name !== n); commit(`${n} removed from the map.`); };

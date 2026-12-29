@@ -1,6 +1,6 @@
 // The story document: a cast, and scenes that each have a room, movement and clips. No audio or page code here,
 // so all of it can be tested in Node.
-import { MAX_ROOMS, SHAPES, goodShape } from './rooms.js';
+import { MAX_ROOMS, SHAPES, doorGoal, goodShape } from './rooms.js';
 import { MATERIALS } from './engine.js';
 
 export const RATE = 48000;
@@ -375,6 +375,16 @@ function placeIn(text, from, cast) {
  * `partner` is whoever they are talking to, for "goes up to her".
  */
 export function readCue(text, cast, by = null, partner = null) {
+  const r = readMove(text, cast, by, partner), door = readDoor(text); if (door !== null) { r.door = door; if (r.kind === 'note') r.kind = 'door'; } return r;
+}
+const GAP = "(?:\\s+(?!by\\b|at\\b|near\\b|behind\\b|to\\b|on\\b|in\\b|and\\b|beside\\b|towards?\\b)[\\p{L}'’-]+){0,4}?", OPENS = 'open(?:s|ing)?|unlock(?:s|ing)?', SHUTS = 'shut(?:s|ting)?|clos(?:es|ing|e)|slam(?:s|ming)?';
+const DOORS = [new RegExp(`\\b(${OPENS}|${SHUTS})${GAP}\\s+doors?\\b`, 'iu'), new RegExp(`\\bdoors?\\b(?:\\s+(?:is|being|slowly|quietly|softly|gently|suddenly))*\\s+(${OPENS}|opened|${SHUTS}|closed|slammed)\\b`, 'iu'), new RegExp(`\\bdoors?\\b[^.;]*\\b(${OPENS}|${SHUTS})\\s+it\\b`, 'iu')];
+/** How far open a direction leaves a door, from 0 (shut) to 1, or null if it moves none. */
+export function readDoor(text) {
+  const m = DOORS.map(r => text.match(r)).filter(Boolean).sort((x, y) => x.index - y.index)[0]; if (!m || /^(?:open|close)\s+doors?\b/i.test(m[0]) || /^open$/i.test(m[1]) && /\bdoors?\s+(?:is|are)\s+open\b/i.test(text)) return null;
+  return /^(open|unlock)/i.test(m[1]) ? (/\b(ajar|a little|slightly|a crack|half)\b/i.test(text) ? 0.3 : 1) : 0;
+}
+function readMove(text, cast, by = null, partner = null) {
   const low = ` ${text.toLowerCase().replace(/[.,;:!?]/g, ' ')} `, seen = cast.map(c => ({ c, at: low.indexOf(` ${c.toLowerCase().replace(/\./g, '')} `) })).filter(x => x.at >= 0).sort((a, b) => a.at - b.at);
   const verb = text.search(MOVE), before = seen.filter(x => verb < 0 || x.at <= verb), who = before.length ? before.at(-1).c : by || seen[0]?.c || null, moved = comings(text, cast, who);
   const place = placeIn(text, Math.max(0, verb), cast);
@@ -397,7 +407,7 @@ export function cueList(scene) {
     let partner = null; for (let d = 1; d < 12 && !partner; d++) for (const x of [lines[i - d], lines[i + d]]) { const n = x && names.get(x.track); if (n && n !== 'Narrator' && n !== by) { partner = n; break; } }
     const r = readCue(c.text, cast, by, partner); subject = r.who || subject;
     const t = times[i] && (c.at || c.aloud ? times[i][0] + (times[i][1] - times[i][0]) * Math.min(1, c.at / Math.max(1, l.text.length)) : Math.max(0, times[i - 1] && times[i][0] - times[i - 1][1] < 5 ? times[i - 1][1] : times[i][0] - 0.4));
-    return { cue: c, t: t === null ? null : t + nth * 0.8, kind: r.kind, who: c.who ?? idOf(r.who), target: idOf(r.target), place: r.place || null };
+    return { cue: c, t: t === null ? null : t + nth * 0.8, kind: r.kind, who: c.who ?? idOf(r.who), target: idOf(r.target), place: r.place || null, door: r.door ?? null };
   });
 }
 export const isMove = k => k === 'person' || k === 'place' || k === 'move';
@@ -503,6 +513,7 @@ export function splitScene(story, i, { t = null, line = null }) {
   const b = { ...newScene(`${a.name}, continued`.slice(0, 80)), preset: a.preset, room: { ...a.room } }, index = a.script && new Map(a.script.lines.map((l, k) => [l.id, k])), here = presence(a);
   const cutKeys = w => { if (!w.keys.length || t === Infinity) return [w.keys, []]; const p = poseAt(w, t); return [w.keys.filter(k => k.t < t), w.keys.at(-1).t > t ? [{ t: 0, ...p }, ...w.keys.filter(k => k.t > t + 0.01).map(k => ({ ...k, t: k.t - t }))] : []]; };
   const half = w => { const p = poseAt(w, t === Infinity ? 1e9 : t), [x, y] = cutKeys(w); w.keys = x; if (!x.length && y.length) Object.assign(w, p); return { ...p, keys: y }; };
+  if (a.room.splits && t !== Infinity) { b.room.splits = a.room.splits.map(s => ({ ...s, open: doorGoal(s, t), moves: (s.moves || []).filter(k => k.t > t).map(k => ({ ...k, t: k.t - t })) })); a.room.splits = a.room.splits.map(s => ({ ...s, moves: (s.moves || []).filter(k => k.t <= t) })); }
   b.ear = { ...a.ear, ...half(a.ear) };
   const said = a.script?.lines ?? [], tail = said.slice(line), speaks = new Set(tail.map(l => l.track));
   for (const p of a.tracks) {
@@ -525,7 +536,9 @@ export function splitScene(story, i, { t = null, line = null }) {
 /** Adds the next scene onto the end of scene i, keeping scene i's room. */
 export function joinScene(story, i, gap = 0.6) {
   const a = story.scenes[i], b = story.scenes[i + 1]; if (!b) return false;
-  const off = projectEnd(a) ? projectEnd(a) + gap : 0, whenA = presence(a), whenB = presence(b);
+  const off = projectEnd(a) ? projectEnd(a) + gap : 0;
+  if (a.room.splits && a.room.splits.length === b.room.splits?.length) a.room.splits = a.room.splits.map((s, k) => { const q = b.room.splits[k], more = (q.moves || []).map(x => ({ ...x, t: x.t + off })); return { ...s, moves: [...(s.moves || []), ...(Math.abs(doorGoal(s, Infinity) - q.open) > 0.02 ? [{ t: off, open: q.open }] : []), ...more] }; });
+  const whenA = presence(a), whenB = presence(b);
   const fit = p => ({ x: clamp(p.x, 0.2, a.room.w - 0.2), y: clamp(p.y, 0.2, a.room.d - 0.2), f: p.f });
   const walk = (p, q) => {
     const from = poseAt(p, off), to = fit(poseAt(q, 0)), moved = Math.hypot(from.x - to.x, from.y - to.y) > 0.05 || Math.abs(from.f - to.f) > 1;
@@ -593,7 +606,7 @@ export function clean(raw, lengths) {
   if (!FORMATS.includes(raw?.format) || !(Array.isArray(raw.tracks) || Array.isArray(raw.scenes))) throw new Error('not a project');
   raw = upgrade(raw);
   const num = (v, a, b, d) => (Number.isFinite(v) ? clamp(v, a, b) : d), text = (v, d, n = 80) => (typeof v === 'string' && v.trim() ? v.slice(0, n) : d), list = (v, n) => (Array.isArray(v) ? v.slice(0, n).filter(x => x && typeof x === 'object') : []);
-  const splitsOf = l => { if (!Array.isArray(l)) return null; const out = l.slice(0, MAX_ROOMS - 1).filter(q => q && typeof q === 'object').map((q, i) => ({ x: num(q.x, 0, 1, 0.5), y: num(q.y, 0, 1, 0.5), a: num(q.a, -360, 360, 90), at: num(q.at, 0, 1, 0.5), wide: num(q.wide, 0.6, 6, 0.9), open: num(q.open, 0, 1, 1), name: text(q.name, `Room ${i + 2}`, 40), walls: mat(q.walls, base.walls), floor: mat(q.floor, base.floor), ceiling: mat(q.ceiling, base.ceiling), furnish: num(q.furnish, 0, 1, 0.5) })); return out.length ? out : null; };
+  const splitsOf = l => { if (!Array.isArray(l)) return null; const out = l.slice(0, MAX_ROOMS - 1).filter(q => q && typeof q === 'object').map((q, i) => ({ x: num(q.x, 0, 1, 0.5), y: num(q.y, 0, 1, 0.5), a: num(q.a, -360, 360, 90), at: num(q.at, 0, 1, 0.5), wide: num(q.wide, 0.6, 6, 0.9), open: num(q.open, 0, 1, 1), quiet: !!q.quiet, moves: (Array.isArray(q.moves) ? q.moves : []).slice(0, 300).filter(k => k && Number.isFinite(Number(k.t))).map(k => ({ t: num(k.t, 0, 36000, 0), open: num(k.open, 0, 1, 1) })).sort((x, y) => x.t - y.t), name: text(q.name, `Room ${i + 2}`, 40), walls: mat(q.walls, base.walls), floor: mat(q.floor, base.floor), ceiling: mat(q.ceiling, base.ceiling), furnish: num(q.furnish, 0, 1, 0.5) })); return out.length ? out : null; };
   const patchOf = (q, more) => { if (!q || typeof q !== 'object') return null; const w = num(q.w, 0.05, 1, 0.5), d = num(q.d, 0.05, 1, 0.2); return { x: num(q.x, 0, 1 - w, 0), y: num(q.y, 0, 1 - d, 0), w, d, ...more(q) }; };
   const mat = (v, d) => (Object.hasOwn(MATERIALS, v) ? v : d), base = roomOf('living');
   const keys = v => list(v, 20000).filter(k => Number.isFinite(k.t) && k.t >= 0).map(k => ({ t: num(k.t, 0, 36000, 0), x: num(k.x, 0, 100, 1), y: num(k.y, 0, 100, 1), f: num(k.f, 0, 360, 0) })).sort((a, b) => a.t - b.t);
