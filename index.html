@@ -47,10 +47,9 @@ header{display:flex;gap:10px;align-items:flex-start;pointer-events:none}header>*
 #work{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;pointer-events:none;min-height:0}
 #map{position:static;display:flex;min-height:0}
 #hud{align-self:end;flex:1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;align-items:end;color:#fff}#hud button,#off{pointer-events:auto}
-#say{display:grid;gap:4px;justify-items:start}#say>*{background:var(--hud);border-radius:12px;padding:5px 12px;max-width:62ch}#msg{color:#f0dcec;font-size:15px}#say>:empty{display:none}#where{font-weight:700}
-#cue{grid-column:1/-1;justify-self:center;text-align:center;font-size:clamp(18px,2vw,25px);line-height:1.3;font-weight:500;max-width:36ch;text-wrap:balance;max-height:4em;overflow:hidden;background:#1a0b18cc;padding:6px 16px;border-radius:14px}#cue:empty{display:none}
+#say{display:grid;gap:4px;justify-items:start}#say>*{background:var(--hud);border-radius:12px;padding:5px 12px;max-width:62ch}#msg{color:#f0dcec;font-size:15px;transition:opacity .4s}#msg.old{opacity:0}#say>:empty{display:none}#where{font-weight:700}
 #off{grid-column:1/-1;display:flex;gap:6px;align-items:center;overflow-x:auto;font-size:14px;color:#f0dcec}#off button{flex:none;min-height:32px;padding:0 10px;font-size:14px;color:#fff;background:var(--hud);border-color:transparent;border-radius:99px;display:flex;align-items:center;gap:6px}#off button::before{content:'';width:10px;height:10px;border-radius:50%;background:var(--c);box-shadow:0 0 0 1.5px #fff}
-#tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}#tags>*{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;line-height:1.2}#tags button{pointer-events:auto;touch-action:none;min-height:0;padding:3px 9px;border-radius:99px;border:2px solid var(--c);background:#fff;color:#231629;font-weight:500;translate:-50% -100%;cursor:grab;box-shadow:0 2px 8px #1407124d}#tags button[data-drag=raise]{padding:3px 8px;cursor:ns-resize}#tags button.on{background:var(--c);color:#fff}#tags button.talk{box-shadow:0 0 0 5px color-mix(in srgb,var(--c) 45%,transparent)}#tags button.left{translate:0 -50%}#tags button.right{translate:-100% -50%}#tags span{translate:-50% -100%;color:#231629;background:#ffffffd9;padding:1px 6px;border-radius:6px}
+#tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}#tags>*{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;line-height:1.2}#tags button{pointer-events:auto;touch-action:none;min-height:0;padding:3px 9px;border-radius:99px;border:2px solid var(--c);background:#fff;color:#231629;font-weight:500;translate:-50% -100%;cursor:grab;box-shadow:0 2px 8px #1407124d}#tags button[data-drag=raise]{padding:3px 8px;cursor:ns-resize}#tags button.node{translate:-50% -50%;width:15px;height:15px;padding:0;box-shadow:0 0 0 1.5px #fff9}#tags button.node::before{content:'';position:absolute;inset:-9px}#tags button.node.on{width:20px;height:20px;border-color:#fff}#tags button.on{background:var(--c);color:#fff}#tags button.talk{box-shadow:0 0 0 5px color-mix(in srgb,var(--c) 45%,transparent)}#tags button.left{translate:0 -50%}#tags button.right{translate:-100% -50%}#tags span{translate:-50% -100%;color:#231629;background:#ffffffd9;padding:1px 6px;border-radius:6px}
 #stage .grab,#stage [data-edit]{cursor:grab}#view.draw,#view.draw *{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
 </style>
 <header>
@@ -64,8 +63,8 @@ header{display:flex;gap:10px;align-items:flex-start;pointer-events:none}header>*
 <div id="work">
 <section id="map" aria-label="Room">
   <div id="view" data-look="plan"><svg id="stage" role="group" aria-label="Floor plan. Select a voice or yourself, then use the arrow keys to move."></svg><canvas id="solid" tabindex="0" role="img" hidden></canvas><div id="tags" hidden></div></div>
-  <div id="hud"><p id="cue"></p><div id="off" role="group" aria-label="People offstage" hidden></div><div id="say"><p id="where"></p><p id="msg" role="status"></p></div>
-    <div class="hud" role="group" aria-label="View"><button data-look-to="plan" aria-pressed="true">Plan</button><button data-look-to="orbit" aria-pressed="false">3D</button><button data-look-to="seat" aria-pressed="false">My seat</button><button id="fit" class="ico" aria-label="Fit the room in view" title="Fit the room in view" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><button id="more" class="ico" aria-label="Settings" title="Settings" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9M16 7m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M8 17m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0"/></svg></button></div></div>
+  <div id="hud"><div id="off" role="group" aria-label="People offstage" hidden></div><div id="say"><p id="where"></p><p id="msg" role="status"></p></div>
+    <div class="hud" role="group" aria-label="View"><button data-look-to="plan" aria-pressed="true">Plan</button><button data-look-to="orbit" aria-pressed="false">3D</button><button data-look-to="seat" aria-pressed="false">My seat</button><button id="fit" class="ico" aria-label="Fit the room in view" title="Fit the room in view" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><button id="capOn" class="ico" aria-label="Captions" title="Captions" aria-pressed="true" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 4 5M6 14.5h5M14 14.5h4M6 11h3M12 11h6"/></svg></button><button id="more" class="ico" aria-label="Settings" title="Settings" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9M16 7m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M8 17m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0"/></svg></button></div></div>
 </section>
 <style>
 #side{width:318px;align-self:start;max-height:100%;overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;background:var(--panel);border-radius:20px;padding:0 16px 18px;box-shadow:var(--lift);--field:light-dark(#f1ebf3,#33263a)}
@@ -116,7 +115,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 
   <section data-panel="moves">
     <p id="mvSum"></p>
-    <div class="row"><button id="mvEasy" class="main"></button><button id="mvNext">Next movement</button><button id="mvDrift"></button></div>
+    <div class="row"><button id="mvEasy" class="main"></button><button id="mvNext">Next movement</button><button id="mvDrift"></button><button id="mvApart" hidden></button></div>
     <ol id="moves"></ol>
     <label class="c" id="mvAllBox"><input type="checkbox" id="mvAll">Show acting notes too</label>
     <div id="mvPlaces" class="row"></div>
@@ -163,7 +162,8 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 #grip{position:absolute;left:0;right:0;top:-8px;height:16px;cursor:ns-resize;touch-action:none;display:grid;place-items:center}#grip::after{content:'';width:44px;height:4px;border-radius:4px;background:var(--line);margin-top:5px}#grip:hover::after,#grip:focus-visible::after{background:var(--soft)}
 #time{font-weight:700;font-variant-numeric:tabular-nums;min-width:104px}
 #zoom{width:96px}
-#tl{overflow:auto;overscroll-behavior:contain;position:relative;height:var(--tlh,190px);border-top:1px solid var(--line);border-radius:0 0 20px 20px;--head:178px;outline-offset:-3px}#dock.shut #tl{display:none}
+#tl{overflow:auto;overscroll-behavior:contain;position:relative;height:var(--tlh,190px);border-top:1px solid var(--line);border-radius:0 0 20px 20px;--head:178px;outline-offset:-3px}#dock.shut #tl{display:none}#dock.shut #cap{border-radius:0 0 20px 20px}
+#cap{border-top:1px solid var(--line);background:var(--field);height:calc(2.7em + 14px);padding:7px 16px;font-size:18px;line-height:1.35;display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 14px;align-items:center;justify-content:center}#cap b{color:var(--c);font-size:16px}#cap p{margin:0;max-width:72ch;text-wrap:pretty}#cap i{color:var(--soft)}
 #in{position:relative;min-width:100%}
 .tr{display:flex;border-bottom:1px solid var(--line);height:64px}.tr.rule{height:26px;border:0}.tr.you{height:34px}
 .hd{position:sticky;left:0;z-index:3;width:var(--head);flex:none;background:var(--bg);border-right:1px solid var(--line);padding:4px 8px 4px 16px;display:grid;align-content:center;gap:3px;border-left:6px solid transparent;cursor:pointer}
@@ -184,6 +184,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 @media(max-width:1180px){.wide{display:none}#side{width:300px}}
 @media(max-width:860px){body{gap:8px}header{flex-wrap:wrap;gap:8px}#name{width:clamp(90px,33vw,260px);font-size:17px}#name{width:calc(100vw - 262px);max-width:300px}#scenes{order:3}#back{order:4;margin-left:auto}header .gap{flex:1 0 0}#scenePick{max-width:44vw}#hud{grid-template-columns:minmax(0,1fr)}#hud>.hud{justify-self:end;grid-row:3}#say>*{font-size:14px;padding:4px 10px}#msg{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #side{position:fixed;z-index:4;left:0;right:0;bottom:0;width:auto;max-height:62dvh;border-radius:22px 22px 0 0;padding-bottom:max(18px,env(safe-area-inset-bottom))}#tl{--head:112px;height:min(var(--tlh,150px),30dvh)}.hd{padding-left:8px}.hd button{padding:0 6px}}
+@media(max-height:760px){#cap{height:calc(1.35em + 12px);padding-block:5px;font-size:16px}}
 @media(max-height:560px){#tl{height:min(var(--tlh,110px),26dvh)}#msg{display:none}}
 </style>
 <section id="dock" aria-label="Timeline">
@@ -195,6 +196,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
     <span class="gap"></span><button id="addT">Add a voice</button><select id="bring" aria-label="Bring someone from the cast into this scene"></select>
     <label class="row quiet">Zoom<input id="zoom" type="range" min="8" max="160" step="1"></label><button id="tlShow" class="ico" aria-label="Show or hide the timeline" title="Show or hide the timeline" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
   </div>
+  <div id="cap" hidden><b id="cueWho"></b><p id="cue"></p></div>
   <div id="tl"><div id="in"><div id="rows"></div><div id="ph"></div></div></div>
 </section>
 <style>

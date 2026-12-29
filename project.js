@@ -355,8 +355,19 @@ export function storyFromScript(parsed, name = 'Untitled story') {
 // ---------- Directions as movement ----------
 const sentences = t => (t.length > 1000 ? t.slice(0, 1000) : t).split(/(?<=[.!?])\s+(?=[\p{Lu}])/u).map(x => x.trim()).filter(Boolean);
 const MOVE = /\b(goes|going|go|moves?|moving|walks?|walking|runs?|running|crosse?s?|crossing|steps?|stepping|approach(?:es|ing)?|follow(?:s|ing)?|rush(?:es|ing)?|hurr(?:ies|ying)|draws? (?:near|closer)|sits?|sitting|jumps?|dances?|dancing|comes?|coming|returns?|returning|springs?|creeps?|wanders?|turns? to)\b/i;
-const THING = 'doors?|doorway|windows?|stove|fire|fireplace|hearth|tables?|sofa|couch|piano|chairs?|armchair|rocking[- ]chair|hall|stairs?|staircase|bed|desk|tree|gate|bench|counter|cupboard|bookcase|shelf|mirror|lamp|wall|corner|balcony|porch|room|study|kitchen';
-const PLACE = new RegExp(`\\b(?:to|towards?|near|beside|by|at|on|into|behind|over to|up to)\\s+((?:the|a|an|his|her|their|its|[\\p{L}]+['’]s)\\s+(?:[\\p{L}'’-]+\\s+){0,2}?(?:${THING}))\\b`, 'iu');
+// Places are not a fixed list. Whatever someone goes "to the ..." is a place, whether it is a stove or a spaceship.
+const TOWARDS = /\b(?:over to|up to|to|towards?|into|onto|behind|beside|near|by|at|on)\s+(?:the|a|an|his|her|their|its|(?<owner>[\p{L}]+['’]s))\s+(?<rest>[\p{L}'’-]+(?:\s+[\p{L}'’-]+){0,3})/giu;
+const ENDS = /^(?:and|or|but|with|then|as|while|when|where|who|that|which|for|from|to|towards?|in|into|on|at|by|near|behind|beside|over|under|until|again|once|he|she|they|it|him|them|her|his|the|a|an|is|are|out|up|down|away|off)$/i, SOUNDS_ING = /^(?:landing|building|railing|clearing|painting|crossing|opening|ceiling)$/i;
+const NOWHERE = /^(?:own|others?|left|right|front|back|side|end|middle|stop|halt|music|song|tune|beat|rhythm|sound|same|way|time|moment|point|rescue|feet|foot|knees?|toes|hands?|head|face|arms?|shoulders?|hair|lap|chest|ears?|eyes?|nose|neck|waist|collar|sleeve|cheeks?|elbow|wrist|chin|mouth|lips|fingers?|legs?|heart|word|thought|idea|conclusion|name|man|woman|girl|boy|child|children)$/i;
+/** The place a direction names after `from`, such as "stove" or "husband's door". */
+function placeIn(text, from, cast) {
+  const people = new Set(cast.map(c => c.toLowerCase())), found = [...text.matchAll(TOWARDS)].map(m => {
+    const words = []; for (const w of m.groups.rest.split(/\s+/)) { if (ENDS.test(w) || (words.length && ((/ing$/i.test(w) && !SOUNDS_ING.test(w)) || /ly$/i.test(w)))) break; words.push(w); }
+    if (words.length && /ly$/i.test(words[0])) words.shift(); const last = words.at(-1); if (!last || last.length < 2 || NOWHERE.test(last) || people.has(words.join(' ').toLowerCase()) || people.has(last.toLowerCase())) return null;
+    const whose = m.groups.owner ? `${m.groups.owner} ` : /\s(his|her|their)\s+$/i.test(m[0].slice(0, m[0].length - m.groups.rest.length)) ? `${m[0].slice(0, m[0].length - m.groups.rest.length).trim().split(/\s+/).at(-1)} ` : ''; return { at: m.index, name: (whose + words.slice(-3).join(' ')).toLowerCase() };
+  }).filter(Boolean);
+  return (found.find(f => f.at >= from) || found[0])?.name;
+}
 /**
  * What a direction asks for: who moves, and towards whom or what.
  * kind is 'person', 'place', 'move' (somewhere unsaid), 'arrives', 'leaves', or 'note' for everything else.
@@ -365,7 +376,7 @@ const PLACE = new RegExp(`\\b(?:to|towards?|near|beside|by|at|on|into|behind|ove
 export function readCue(text, cast, by = null, partner = null) {
   const low = ` ${text.toLowerCase().replace(/[.,;:!?]/g, ' ')} `, seen = cast.map(c => ({ c, at: low.indexOf(` ${c.toLowerCase().replace(/\./g, '')} `) })).filter(x => x.at >= 0).sort((a, b) => a.at - b.at);
   const verb = text.search(MOVE), before = seen.filter(x => verb < 0 || x.at <= verb), who = before.length ? before.at(-1).c : by || seen[0]?.c || null, moved = comings(text, cast, who);
-  const place = text.match(PLACE)?.[1].replace(/^(the|a|an)\s+/i, '').toLowerCase();
+  const place = placeIn(text, Math.max(0, verb), cast);
   if (moved.out.includes(who)) return { who, kind: 'leaves', place }; if (moved.in.length && (!who || moved.in.includes(who))) return { who: who || moved.in[0], kind: 'arrives' };
   if (verb < 0) return { who, kind: 'note' };
   const after = seen.find(x => x.at > verb && x.c !== who), near = /\b(?:to|towards?|near|beside|closer to|after|following|follows|follow|approach\w*|behind|with)\s+(?:him|her|them)\b(?!\s+[\p{L}'’-]*\s*(?:own|head|hand|face|eyes?|arms?|feet|hair|room|work|chair|coat|purse|hat))/iu.test(text) && !/\b(?:to|towards?|near|into|on|at)\s+(?:her|his)\s+(?!(?:and|with|then|as|while|by|again|but|in|from|at|\w+ly)\b)[\p{L}]/iu.test(text);
@@ -410,6 +421,28 @@ export function meet(who, target, t, { others = () => [], gap = 0.8, speed = 1.1
   const a0 = Math.atan2(spot.y - goal.y, spot.x - goal.x), r = Math.max(gap, 0.7);
   for (const turn2 of [40, -40, 80, -80, 120, -120, 180]) { const a = a0 + (turn2 * Math.PI) / 180, p = { x: goal.x + Math.cos(a) * r, y: goal.y + Math.sin(a) * r }; if (free(p)) return p; }
   return spot;
+}
+
+/** A path's points, with those that share a spot (arriving, then leaving) kept together: { x, y, t, is }. */
+export function stopsOf(who) { const out = []; who.keys.forEach((k, i) => { const l = out.at(-1); if (l && gapTo(l, k) < 0.02) l.is.push(i); else out.push({ x: k.x, y: k.y, t: k.t, is: [i] }); }); return out; }
+/** Places where someone stops inside somebody else: [{ who, stop, others }]. */
+export function crowds(people, there = () => true) {
+  return people.flatMap(who => stopsOf(who).filter(s => s.is.length > 1 || s.is[0] === who.keys.length - 1).flatMap(stop => { if (!there(who, stop.t)) return []; const others = people.filter(o => o !== who && there(o, stop.t)).map(o => poseAt(o, stop.t)); return others.some(o => gapTo(o, stop) < 0.4) ? [{ who, stop, others }] : []; }));
+}
+/** Moves people out of one another, a step to the side. Returns how many it moved. */
+export function moveApart(people, there, inside = () => true) {
+  let n = 0; for (let round = 0; round < 60; round++) {
+    const c = crowds(people, there)[0]; if (!c) break; const { who, stop, others } = c; let spot = null;
+    for (const r of [0.65, 0.9, 1.3]) { for (let k = 0; k < 12 && !spot; k++) { const a = (k * Math.PI) / 6, q = { x: stop.x + Math.cos(a) * r, y: stop.y + Math.sin(a) * r }; if (inside(q) && others.every(o => gapTo(o, q) > 0.6)) spot = q; } if (spot) break; }
+    if (!spot) break; for (const i of stop.is) Object.assign(who.keys[i], spot); n++;
+  }
+  return n;
+}
+/** Splits a caption into pieces of at most `max` letters, at sentences, then commas, then words, and returns the one at `u` (0 to 1). */
+export function captionAt(text, u, max = 110) {
+  const parts = [], add = (t, seps) => { t = t.trim(); if (!t) return; if (t.length <= max || !seps.length) { parts.push(t); return; } let line = ''; for (const w of t.split(seps[0])) { if (line && (line + w).trim().length > max) { add(line, seps.slice(1)); line = ''; } line += w; } add(line, seps.slice(1)); };
+  add(text, [/(?<=[.!?…]["”’']?\s)/, /(?<=[,;:—–]\s?)/, /(?<=\s)/]);
+  const all = parts.reduce((n, t) => n + t.length, 0); let gone = 0; for (const t of parts) { gone += t.length; if (u * all <= gone) return t; } return parts.at(-1) || '';
 }
 
 // ---------- Who is in the room ----------
