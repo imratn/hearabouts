@@ -167,7 +167,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 #time{font-weight:700;font-variant-numeric:tabular-nums;min-width:104px}
 #zoom{width:96px}
 #tl{overflow:auto;overscroll-behavior:contain;position:relative;height:var(--tlh,190px);border-top:1px solid var(--line);border-radius:0 0 20px 20px;--head:178px;outline-offset:-3px}#dock.shut #tl{display:none}#dock.shut #cap{border-radius:0 0 20px 20px}
-#cap{border-top:1px solid var(--line);background:var(--field);height:calc(2.7em + 14px);padding:7px 16px;font-size:18px;line-height:1.35;display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 14px;align-items:center;justify-content:center}#cap b{color:var(--c);font-size:16px}#cap p{margin:0;max-width:72ch;text-wrap:pretty}#cap i{color:var(--soft)}
+#cap{border-top:1px solid var(--line);background:var(--field);padding:7px 16px;font-size:18px;line-height:24px;overflow:hidden}#cap .say{display:flex;gap:14px;justify-content:center;height:48px;align-items:center}#cap b{color:var(--c);font-size:16px;flex:none}#cap p{margin:0;overflow:hidden}#cue{max-width:760px;height:100%;display:flex;align-items:center}#cueDo{color:var(--soft);font-style:italic;font-size:16px;height:24px;white-space:nowrap;text-align:center}#cap:not(.acts) #cueDo{display:none}#cap.acts .say{height:24px}
 #in{position:relative;min-width:100%}
 .tr{display:flex;border-bottom:1px solid var(--line);height:64px}.tr.rule{height:26px;border:0}.tr.you{height:34px}
 .hd{position:sticky;left:0;z-index:3;width:var(--head);flex:none;background:var(--bg);border-right:1px solid var(--line);padding:4px 8px 4px 16px;display:grid;align-content:center;gap:3px;border-left:6px solid transparent;cursor:pointer}
@@ -188,7 +188,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 @media(max-width:1180px){.wide{display:none}#side{width:300px}}
 @media(max-width:860px){body{gap:8px}header{flex-wrap:wrap;gap:8px}#name{width:clamp(90px,33vw,260px);font-size:17px}#name{width:calc(100vw - 262px);max-width:300px}#scenes{order:3}#back{order:4;margin-left:auto}header .gap{flex:1 0 0}#scenePick{max-width:44vw}#hud{grid-template-columns:minmax(0,1fr)}#hud>.hud{justify-self:end;grid-row:3}#say>*{font-size:14px;padding:4px 10px}#msg{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #side{position:fixed;z-index:4;left:0;right:0;bottom:0;width:auto;max-height:62dvh;border-radius:22px 22px 0 0;padding-bottom:max(18px,env(safe-area-inset-bottom))}#tl{--head:112px;height:min(var(--tlh,150px),30dvh)}.hd{padding-left:8px}.hd button{padding:0 6px}}
-@media(max-height:760px){#cap{height:calc(1.35em + 12px);padding-block:5px;font-size:16px}}
+@media(max-height:760px){#cap{padding-block:4px;font-size:16px;line-height:22px}#cap .say,#cap.acts .say,#cueDo{height:22px}#cueDo{font-size:15px}}
 @media(max-height:560px){#tl{height:min(var(--tlh,110px),26dvh)}#msg{display:none}}
 </style>
 <section id="dock" aria-label="Timeline">
@@ -200,7 +200,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
     <span class="gap"></span><button id="addT">Add a voice</button><select id="bring" aria-label="Bring someone from the cast into this scene"></select>
     <label class="row quiet">Zoom<input id="zoom" type="range" min="8" max="160" step="1"></label><button id="tlShow" class="ico" aria-label="Show or hide the timeline" title="Show or hide the timeline" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
   </div>
-  <div id="cap" hidden><b id="cueWho"></b><p id="cue"></p></div>
+  <div id="cap" hidden><div class="say"><b id="cueWho"></b><p id="cue"></p></div><p id="cueDo"></p></div>
   <div id="tl"><div id="in"><div id="rows"></div><div id="ph"></div></div></div>
 </section>
 <style>

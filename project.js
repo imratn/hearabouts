@@ -439,11 +439,22 @@ export function moveApart(people, there, inside = () => true) {
   }
   return n;
 }
-/** Splits a caption into pieces of at most `max` letters, at sentences, then commas, then words, and returns the one at `u` (0 to 1). */
-export function captionAt(text, u, max = 110) {
-  const parts = [], add = (t, seps) => { t = t.trim(); if (!t) return; if (t.length <= max || !seps.length) { parts.push(t); return; } let line = ''; for (const w of t.split(seps[0])) { if (line && (line + w).trim().length > max) { add(line, seps.slice(1)); line = ''; } line += w; } add(line, seps.slice(1)); };
-  add(text, [/(?<=[.!?…]["”’']?\s)/, /(?<=[,;:—–]\s?)/, /(?<=\s)/]);
-  const all = parts.reduce((n, t) => n + t.length, 0); let gone = 0; for (const t of parts) { gone += t.length; if (u * all <= gone) return t; } return parts.at(-1) || '';
+/** Splits a caption into pages, at sentences, then commas, then words. `fits` says whether a piece fits on one page. */
+export function pagesOf(text, fits) {
+  const parts = [], add = (t, seps) => { t = t.trim(); if (!t) return; if (fits(t) || !seps.length) { parts.push(t); return; } let line = ''; for (const w of t.split(seps[0])) { if (line && !fits((line + w).trim())) { add(line, seps.slice(1)); line = ''; } line += w; } add(line, seps.slice(1)); };
+  add(text, [/(?<=[.!?…]["”’']?\s)/, /(?<=[,;:—–]\s?)/, /(?<=\s)/]); return parts;
+}
+/** The page to show at `u` (0 to 1) of the way through. Longer pages stay longer. */
+export function pageAt(pages, u) { const all = pages.reduce((n, t) => n + t.length, 0); let gone = 0; for (const t of pages) { gone += t.length; if (u * all <= gone) return t; } return pages.at(-1) || ''; }
+/**
+ * Stage directions as captions: [{ t, end, text }] in order. Each shows from the moment it happens for as long as it
+ * takes to read, or until the next one. Those said at the same moment are shown as one.
+ */
+export function directions(scene) {
+  if (!scene.script) return []; const out = [], clips = new Map(scene.tracks.flatMap(t => t.clips.map(c => [c.id, c]))), had = new Set(); let key = '';
+  for (const c of cueList(scene)) { had.add(c.cue.line); if (c.t === null || c.cue.aloud) continue; const k = `${c.cue.line}:${c.cue.at}`; if (k === key) out.at(-1).text += ` ${c.cue.text}`; else out.push({ t: c.t, text: c.cue.text }); key = k; }
+  for (const l of scene.script.lines) if (l.note && !had.has(l.id) && clips.has(l.clip)) out.push({ t: clips.get(l.clip).start, text: l.note });
+  out.sort((x, y) => x.t - y.t); out.forEach((d, i) => { d.text = d.text.replace(/\s+/g, ' ').trim(); d.end = Math.min(d.t + Math.max(3, d.text.length / 14), out[i + 1]?.t ?? Infinity); }); return out.filter(d => d.end > d.t);
 }
 
 // ---------- Who is in the room ----------

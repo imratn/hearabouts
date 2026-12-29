@@ -75,7 +75,7 @@ The 3D view needs WebGL2, and draws the same room that you hear.
 
 ## Captions and movement points
 
-Lines from the script show in a strip above the timeline. Long ones turn a page at a time. The captions button beside the view switch hides them.
+Lines from the script show in a strip above the timeline. Speech is on top and stage directions below, each at the moment it happens. Long ones turn a page at a time. The captions button beside the view switch hides them.
 
 Every path has points, on the map and as diamonds on the timeline. Drag one to move it. Hold Ctrl (Cmd on a Mac) and click to select several, or Shift for all between, then drag any of them to move them together: across the floor on the map, or in time on the timeline.
 

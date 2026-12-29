@@ -817,17 +817,25 @@ function refresh(full = false) {
 }
 /** Brings a moment into view on the timeline. */
 function showTime(t) { const tl = $('tl'), x = t * pps; if (x < tl.scrollLeft || x > tl.scrollLeft + tl.clientWidth - headW() - 60) tl.scrollLeft = Math.max(0, x - (tl.clientWidth - headW()) / 3); }
-let capOn = true, capText = '';
+let capOn = true, acts = [], ruler2 = null; const booked = new Map();
+const put2 = (id, text) => { if ($(id).textContent === text) return false; $(id).textContent = text; return true; };
+/** A caption cut into pages that really fit the strip, measured in the font on screen. */
+function pages(id, text) {
+  const el = $(id), wide = $('cap').clientWidth - 32 - (id === 'cue' ? 14 + $('cueWho').offsetWidth : 0), key = `${id}|${wide}|${text}`; if (booked.has(key)) return booked.get(key); if (booked.size > 200) booked.clear();
+  const css = getComputedStyle(el), lines = Math.max(1, Math.round(el.clientHeight / parseFloat(css.lineHeight))), room = Math.min(wide, parseFloat(css.maxWidth) || wide) * (lines > 1 ? lines * 0.88 : 0.97); ruler2 ||= document.createElement('canvas').getContext('2d'); ruler2.font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+  const out = M.pagesOf(text, t => ruler2.measureText(t).width <= room); booked.set(key, out); return out;
+}
+document.fonts?.addEventListener?.('loadingdone', () => booked.clear());
 /** Captions sit in their own strip, so they never cover the scene. */
-function showCaps() { const any = cues.length > 0; $('capOn').hidden = !any; $('capOn').setAttribute('aria-pressed', capOn); $('cap').hidden = !any || !capOn; measure(); }
+function showCaps() { const any = cues.length > 0; $('capOn').hidden = !any; $('capOn').setAttribute('aria-pressed', capOn); $('cap').hidden = !any || !capOn; $('cap').classList.toggle('acts', acts.length > 0); booked.clear(); measure(); }
 let shown = -1, shownOff = null, cues = [];
-function findCues() { const all = new Map(P.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); cues = P.script ? P.script.lines.filter(l => all.has(l.clip)).map(l => [l, all.get(l.clip)]) : []; showCaps(); }
+function findCues() { const all = new Map(P.tracks.flatMap(t => t.clips.map(c => [c.id, c]))); cues = P.script ? P.script.lines.filter(l => all.has(l.clip)).map(l => [l, all.get(l.clip)]) : []; acts = M.directions(S.scenes[cur]); showCaps(); }
 function frameUi() {
-  const cue = cues.find(([, c]) => now() >= c.start - 0.2 && now() < M.clipEnd(c));
-  if (cue && capOn) {
-    const [l, c] = cue, u = clamp((now() - c.start) / M.clipLength(c), 0, 1), part = M.captionAt(l.text, u, clamp(Math.floor(($('cap').clientWidth - 130) / 9) * ($('cap').clientHeight > 50 ? 1.8 : 0.9), 28, 130)), who = track(l.track), note = l.note && l.text.startsWith(part) ? ` <i>${esc(l.note)}</i>` : '', html = esc(part) + note;
-    if (html !== capText) { capText = html; $('cue').innerHTML = html; $('cueWho').textContent = who?.name || ''; $('cap').style.setProperty('--c', who ? `light-dark(${COLORS[who.color]},color-mix(in srgb,${COLORS[who.color]} 45%,#fff))` : 'inherit'); }
-  } else if (capText) { capText = ''; $('cue').textContent = $('cueWho').textContent = ''; }
+  if (capOn && cues.length) {
+    const t2 = now(), cue = cues.find(([, c]) => t2 >= c.start - 0.2 && t2 < M.clipEnd(c)), who = cue && track(cue[0].track), d = acts.find(x => t2 >= x.t && t2 < x.end);
+    if (put2('cueWho', who?.name || '') && who) $('cap').style.setProperty('--c', `light-dark(${COLORS[who.color]},color-mix(in srgb,${COLORS[who.color]} 45%,#fff))`);
+    put2('cue', cue ? M.pageAt(pages('cue', cue[0].text), clamp((t2 - cue[1].start) / M.clipLength(cue[1]), 0, 1)) : ''); put2('cueDo', d ? M.pageAt(pages('cueDo', d.text), (t2 - d.t) / (d.end - d.t)) : '');
+  }
   const off = P.tracks.filter(k => !present(k.id, now())), key = off.map(k => k.id).join();
   if (key !== shownOff) { shownOff = key; $('off').hidden = !off.length; measure(); $('off').innerHTML = `<span>Offstage</span>${off.map(k => `<button data-off="${k.id}" style="--c:${COLORS[k.color]}">${esc(k.name)}</button>`).join('')}`; }
   const t = now(), h = headW(), x = h + t * pps, tl = $('tl');
