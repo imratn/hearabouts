@@ -1,5 +1,5 @@
 import { MATERIALS, acoustics, bearing, clarity, createSpace, paths } from './engine.js';
-import { SHAPES, goodShape, groundAt, keepIn, outline, patch, route, seatsOf, wallsOf } from './rooms.js';
+import { MAX_ROOMS, SHAPES, cellAt, cellsOf, geo, goodShape, groundAt, keepIn, outline, patch, route, seatsOf, settingsOf, wallsOf } from './rooms.js';
 import * as M from './project.js';
 import * as X from './match.js';
 import { durations, gather } from './files.js';
@@ -125,7 +125,7 @@ function audio() {
 function syncAudio(roomToo = true) {
   if (!ctx) return;
   if (!space) space = createSpace(ctx, out);
-  if (roomToo) space.room(P.room);
+  if (roomToo) { space.room(P.room); space.listen(hearing(now())); }
   for (const [id, s] of strips) if (!track(id)) { s.g.disconnect(); s.v?.remove(); strips.delete(id); }
   for (const t of P.tracks) {
     if (!strips.has(t.id)) strips.set(t.id, { g: ctx.createGain(), v: null });
@@ -146,7 +146,8 @@ function tend() {
     } else if (!want && s.v) { s.g.disconnect(); s.v.remove(); s.v = null; }
   }
 }
-function place() { const t = now(); for (const [id, s] of strips) if (s.v && track(id)) s.v.place(sceneAt(id, t)); }
+const hearing = t => { const e = pose('ear', t); return { room: P.room, ear: e, facing: e.f }; };
+function place() { const t = now(); space?.listen(hearing(t)); for (const [id, s] of strips) if (s.v && track(id)) s.v.place(sceneAt(id, t)); }
 
 /** Starts one clip, with its fades, from project time `from`. `at` maps project time to context time. */
 function startClip(c, clip, to, from, at, until = Infinity) {
@@ -175,7 +176,7 @@ setInterval(() => {
   if (!playing && !recording) return;
   tend(); place(); const t = now(), end = M.projectEnd(P); if (!playing || recMove) return;
   if (stopAt !== null) { if (t > stopAt) halt(); return; }
-  const more = $('playOn').checked && cur < S.scenes.length - 1, ring = more ? Math.min(1.5, acoustics(P.room).rt[1]) : 0; // let the room die away before leaving it
+  const more = $('playOn').checked && cur < S.scenes.length - 1, ring = more ? Math.min(1.5, ringOf(P.room)) : 0; // let the room die away before leaving it
   if (more && !onward && t > end - 10) { onward = true; loadSounds(cur + 1); }
   if (t > end + 0.3 + ring) { if (more) { const next = cur + 1; openScene(next, { quiet: true }).then(() => { if (cur === next) begin(0); }); } else halt(0); }
 }, 25);
@@ -208,6 +209,14 @@ let when = new Map(); // who is in the room, and at what times
 const present = (id, t) => (when.get(id) || []).some(r => t >= r.a && t < r.b) || !!track(id)?.clips.some(c => t >= c.start && t < M.clipEnd(c));
 /** Redraws the room, in whichever view is open. */
 function draw() { if (look === 'plan') drawPlan(); else drawSolid(); tellWhere(); }
+const poly2 = l => `M${l.map(([x, y]) => px({ x, y }).map(n => n.toFixed(1)).join(' ')).join('L')}`;
+/** The floors, walls and doors of a divided space. */
+function planRooms() {
+  const r = P.room, g = geo(r); if (g.cells.length < 2) return ''; const s = Math.max(4, 0.12 * map.s);
+  return g.cells.map(c => `<path d="${poly2(c.poly)}Z" fill="${FLOOR[settingsOf(r, c.k).floor]}"/>`).join('') + g.solid.map(w => `<path d="${poly2([w.a, w.b])}" stroke="${DARK}" stroke-width="${s}" stroke-linecap="round"/>`).join('')
+    + g.chords.map(c => { const u = (c.open * 95 * Math.PI) / 180, t = [c.t[0] * Math.cos(u) - c.t[1] * Math.sin(u), c.t[0] * Math.sin(u) + c.t[1] * Math.cos(u)]; return `<path d="${poly2([c.p, [c.p[0] + t[0] * c.wide, c.p[1] + t[1] * c.wide]])}" stroke="#8a4f1d" stroke-width="${Math.max(3, s * 0.55)}" stroke-linecap="round"/>`; }).join('')
+    + g.cells.map(c => { const [x, y] = px({ x: c.mid[0], y: c.mid[1] }); return `<text x="${x}" y="${y}" text-anchor="middle" fill="${DARK}" fill-opacity=".55" style="font-weight:700">${esc(settingsOf(r, c.k).name)}</text>`; }).join('');
+}
 function drawPlan() {
   const svg = $('stage'), W = svg.clientWidth || 600, H = svg.clientHeight || 360, r = P.room, t = now();
   const fw = W * (1 - pad.l - pad.r), fh = H * (1 - pad.t - pad.b), s = Math.min((fw - 44) / r.w, (fh - 44) / r.d) * flat.zoom; map = { s, x: W * pad.l + (fw - r.w * s) / 2 + flat.x, y: H * pad.t + (fh + r.d * s) / 2 + flat.y };
@@ -217,14 +226,10 @@ function drawPlan() {
   const e = pose('ear', t), [ex, ey] = px(e);
   const line = w => `M${w.keys.map(k => px(k).map(n => n.toFixed(1)).join(' ')).join('L')}`;
   const edge = `M${outline(r).map(([x, y]) => px({ x, y }).map(n => n.toFixed(1)).join(' ')).join('L')}Z`, area = (q, style) => { const a = patch(r, q), [x, y] = px({ x: a.x, y: a.y + a.d }); return `<rect x="${x}" y="${y}" width="${a.w * s}" height="${a.d * s}" ${style}/>`; }, tint = r.seats && !r.open ? tintsNow() : null;
-  let html = `<defs><clipPath id="planWalls"><path d="${edge}"/></clipPath></defs>${r.open ? `<rect width="${W}" height="${H}" fill="${FLOOR[r.floor]}"/>` : `<path d="${edge}" fill="${FLOOR[r.floor]}" stroke="${FLOOR[r.walls]}" stroke-width="16" stroke-linejoin="round" paint-order="stroke"/><path d="${edge}" fill="none" stroke="${DARK}" stroke-width="2"/>`}<g clip-path="url(#planWalls)">${r.open || !r.stage ? '' : area(r.stage, `fill="#c98f5a" stroke="${DARK}" stroke-width="2"`)}${r.open ? '' : seatsOf(r).map((q, i) => { const [x, y] = px(q), k = Math.max(2, 0.46 * s); return `<rect x="${(x - k / 2).toFixed(1)}" y="${(y - k / 2).toFixed(1)}" width="${k.toFixed(1)}" height="${k.toFixed(1)}" rx="${(k / 4).toFixed(1)}" fill="${tint ? tint[i] : '#8c3a4b'}"/>`; }).join('')}</g><path d="${grid}" stroke="${DARK}" stroke-opacity=".13" clip-path="url(#planWalls)"/>${(P.places || []).map(q => { const [x, y] = px(q); return `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" rx="3" fill="#fff" fill-opacity=".8" stroke="${DARK}" stroke-width="1.5"/><text x="${x}" y="${y + 22}" text-anchor="middle" fill="${DARK}" fill-opacity=".8">${esc(q.name)}</text>`; }).join('')}`;
+  let html = `<defs><clipPath id="planWalls"><path d="${edge}"/></clipPath></defs>${r.open ? `<rect width="${W}" height="${H}" fill="${FLOOR[r.floor]}"/>` : `<path d="${edge}" fill="${FLOOR[r.floor]}" stroke="${FLOOR[r.walls]}" stroke-width="16" stroke-linejoin="round" paint-order="stroke"/><path d="${edge}" fill="none" stroke="${DARK}" stroke-width="2"/>${planRooms()}`}<g clip-path="url(#planWalls)">${r.open || !r.stage ? '' : area(r.stage, `fill="#c98f5a" stroke="${DARK}" stroke-width="2"`)}${r.open ? '' : seatsOf(r).map((q, i) => { const [x, y] = px(q), k = Math.max(2, 0.46 * s); return `<rect x="${(x - k / 2).toFixed(1)}" y="${(y - k / 2).toFixed(1)}" width="${k.toFixed(1)}" height="${k.toFixed(1)}" rx="${(k / 4).toFixed(1)}" fill="${tint ? tint[i] : '#8c3a4b'}"/>`; }).join('')}</g><path d="${grid}" stroke="${DARK}" stroke-opacity=".13" clip-path="url(#planWalls)"/>${(P.places || []).map(q => { const [x, y] = px(q); return `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" rx="3" fill="#fff" fill-opacity=".8" stroke="${DARK}" stroke-width="1.5"/><text x="${x}" y="${y + 22}" text-anchor="middle" fill="${DARK}" fill-opacity=".8">${esc(q.name)}</text>`; }).join('')}`;
   if (sel.who !== 'ear' && track(sel.who)) {
-    const v = pose(sel.who, t), [vx, vy] = px(v); let b = '';
-    if (!r.open) for (const [ax, w] of [['x', 0], ['x', r.w], ['y', 0], ['y', r.d]]) {
-      const o = ax === 'x' ? 'y' : 'x', a = Math.abs(v[ax] - w), c = Math.abs(e[ax] - w), h = px({ [ax]: w, [o]: v[o] + (e[o] - v[o]) * (a + c ? a / (a + c) : 0.5) });
-      b += `M${vx} ${vy}L${h[0]} ${h[1]}L${ex} ${ey}`;
-    }
-    html += `<path d="${b}" fill="none" stroke="${DARK}" stroke-opacity=".32" stroke-dasharray="3 6"/><path d="M${vx} ${vy}L${ex} ${ey}" stroke="${COLORS[track(sel.who).color]}" stroke-width="3"/>`;
+    const v = pose(sel.who, t), run = l => `M${l.map(p => px(p).map(n => n.toFixed(1)).join(' ')).join('L')}`, b = r.open ? '' : soundPaths(v, e).filter(l => l[1][2] > 0.01 && l[1][2] < r.h - 0.01).map(l => run(l.map(([x, y]) => ({ x, y })))).join('');
+    html += `<path d="${b}" fill="none" stroke="${DARK}" stroke-opacity=".32" stroke-dasharray="3 6"/><path d="${run(route(r, v, e))}" fill="none" stroke="${COLORS[track(sel.who).color]}" stroke-width="3" stroke-linejoin="round"/>`;
   }
   for (const w of [P.ear, ...P.tracks.filter(k => k.id === sel.who || present(k.id, t))]) if (w.keys.length > 1) html += `<path d="${line(w)}" fill="none" stroke="#fff" stroke-width="6" stroke-opacity=".55" stroke-linejoin="round"/><path d="${line(w)}" fill="none" stroke="${w === P.ear ? BLUE : COLORS[w.color]}" stroke-width="2.5" stroke-linejoin="round"/>`;
   const label = (x, y, text) => `<text x="${x}" y="${y + (y > map.y - 46 ? -26 : 36)}" text-anchor="middle" fill="${DARK}" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">${esc(text)}</text>`;
@@ -249,7 +254,7 @@ function tellWhere() {
   const t = now(), id = sel.who !== 'ear' && track(sel.who) ? sel.who : P.tracks[0]?.id;
   if (id) {
     const sc = sceneAt(id, t), way = route(P.room, sc.ear, sc.voice), m = Math.hypot(sc.voice.x - sc.ear.x, sc.voice.y - sc.ear.y, sc.voice.z - sc.ear.z), b = Math.round(bearing(sc)), q = Math.abs(b);
-    $('where').textContent = !present(id, t) ? `${track(id).name} is offstage now` : `${track(id).name} is ${m.toFixed(1)} m away, ${m < 0.1 ? 'on top of you' : q < 8 ? 'straight ahead' : q > 172 ? 'directly behind you' : `${q}° to your ${b > 0 ? 'right' : 'left'}${q > 100 ? ', behind you' : ''}`}${way.length > 2 ? ', round the corner' : ''}`;
+    $('where').textContent = !present(id, t) ? `${track(id).name} is offstage now` : `${track(id).name} is ${m.toFixed(1)} m away, ${m < 0.1 ? 'on top of you' : q < 8 ? 'straight ahead' : q > 172 ? 'directly behind you' : `${q}° to your ${b > 0 ? 'right' : 'left'}${q > 100 ? ', behind you' : ''}`}${cellsOf(P.room).length > 1 && cellAt(P.room, sc.voice.x, sc.voice.y) !== cellAt(P.room, sc.ear.x, sc.ear.y) ? `, in the next room (${settingsOf(P.room, cellAt(P.room, sc.voice.x, sc.voice.y)).name})` : way.length > 2 ? ', round the corner' : ''}`;
   } else $('where').textContent = 'Add a voice to begin.';
 }
 // ---------- 3D and seat views ----------
@@ -267,7 +272,7 @@ const shownPeople = t => P.tracks.filter(x => x.id === sel.who || held[x.id] || 
 const speakingNow = (k, t) => audible(k) && (playing || recording) && k.clips.some(c => t >= c.start && t < M.clipEnd(c));
 /** The direct path and the first bounce off each surface, as in the engine. */
 function soundPaths(v, e) {
-  const r = P.room; if (r.shape && !r.open) return paths({ room: r, voice: v, ear: e, facing: 0 }).filter(p => p.order === 1 && p.pts && p.gain > 1e-3 && !(p.id === 'df' && r.seats)).map(p => p.pts); const out = [], faces = r.open ? [['z', 0]] : [['x', 0], ['x', r.w], ['y', 0], ['y', r.d], ['z', 0], ['z', r.h]];
+  const r = P.room; if ((r.shape || r.splits) && !r.open) return paths({ room: r, voice: v, ear: e, facing: 0 }).filter(p => p.order === 1 && p.pts && p.gain > 1e-3 && !(p.id === 'df' && r.seats)).map(p => p.pts); const out = [], faces = r.open ? [['z', 0]] : [['x', 0], ['x', r.w], ['y', 0], ['y', r.d], ['z', 0], ['z', r.h]];
   for (const [ax, wall] of faces) { const p = Math.abs(v[ax] - wall), q = Math.abs(e[ax] - wall), u = p + q ? p / (p + q) : 0.5, hit = {}; for (const k of 'xyz') hit[k] = k === ax ? wall : v[k] + (e[k] - v[k]) * u; out.push([[v.x, v.y, v.z], [hit.x, hit.y, hit.z], [e.x, e.y, e.z]]); }
   return out;
 }
@@ -276,7 +281,7 @@ function drawSolid() {
   if (!seat) for (const w of [P.ear, ...shownPeople(t)]) if (w.keys.length > 1) lines.push({ points: ground(w), color: w === P.ear ? BLUE : COLORS[w.color], width: 1.1 });
   if (stroke) lines.push({ points: stroke.map(p => [p.x, p.y, groundAt(r, p.x, p.y) + 0.04]), color: DARK, width: 2.6 });
   const s = people.find(p => p.selected); if (s && !seat) { for (const points of soundPaths(s, e)) lines.push({ points, color: PALE, alpha: 0.55, width: 0.45 }); const way = route(r, s, e); lines.push({ points: way.map((p, i) => [p.x, p.y, s.z + ((e.z - s.z) * i) / (way.length - 1)]), color: s.color, width: 1 }); }
-  solid.pad = pad; solid.draw({ room: r, floor: FLOOR[r.floor], wall: FLOOR[r.walls], ceiling: FLOOR[r.ceiling], sky: r.open ? (matchMedia('(prefers-color-scheme:dark)').matches ? [0.1, 0.13, 0.2] : [0.78, 0.88, 0.94]) : seat ? [0.1, 0.08, 0.11] : HOUSE, ink: PALE, seat, people, ear: { ...e, color: BLUE, selected: sel.who === 'ear' }, lines, places: (P.places || []).map(q => ({ ...q, g: groundAt(r, q.x, q.y) })), tints: r.seats && !r.open ? tintsNow() : null });
+  solid.pad = pad; solid.draw({ room: r, tone: FLOOR, floor: FLOOR[r.floor], sky: r.open ? (matchMedia('(prefers-color-scheme:dark)').matches ? [0.1, 0.13, 0.2] : [0.78, 0.88, 0.94]) : seat ? [0.1, 0.08, 0.11] : HOUSE, ink: PALE, seat, people, ear: { ...e, color: BLUE, selected: sel.who === 'ear' }, lines, places: (P.places || []).map(q => ({ ...q, g: groundAt(r, q.x, q.y) })), tints: r.seats && !r.open ? tintsNow() : null });
   drawTags(people, e, seat);
 }
 const tagWide = text => text.length * 8.2 + 26;
@@ -440,19 +445,43 @@ function setEdit(on) {
 function handles() {
   const r = P.room, dot = (id, p, k, name) => { const [x, y] = px({ x: p[0], y: p[1] }); return `<g data-edit="${id}" tabindex="0" role="button" aria-label="${name}"><circle cx="${x}" cy="${y}" r="18" fill="transparent"/><circle cx="${x}" cy="${y}" r="${k}" fill="#fff" stroke="${DARK}" stroke-width="2.5"/></g>`; };
   const box = (id, name) => { if (!r[id]) return ''; const a = patch(r, r[id]), [x, y] = px({ x: a.x, y: a.y + a.d }), w = a.w * map.s, d = a.d * map.s; return `<g data-edit="${id}" tabindex="0" role="button" aria-label="Move the ${name}"><rect x="${x}" y="${y}" width="${w}" height="${d}" rx="4" fill="#fff" fill-opacity=".16" stroke="#fff" stroke-width="3"/><text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" fill="${DARK}" stroke="#fff" stroke-width="4" paint-order="stroke">${name}</text></g><g data-edit="${id}:size" tabindex="0" role="button" aria-label="Resize the ${name}"><rect x="${x + w - 18}" y="${y + d - 18}" width="36" height="36" fill="transparent"/><rect x="${x + w - 8}" y="${y + d - 8}" width="16" height="16" rx="3" fill="#fff" stroke="${DARK}" stroke-width="2.5"/></g>`; };
-  return `<g class="edit">${box('seats', 'seats')}${box('stage', 'stage')}${wallsOf(r).map((s, i) => (wallsOf(r).length < 16 ? dot(`m${i}`, [(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2], 5, `Add a corner on wall ${i + 1}`) : '')).join('')}${outline(r).map((c, i) => dot(`c${i}`, c, 9, `Corner ${i + 1}`)).join('')}</g>`;
+  const doors = geo(r).chords.map(c => { const u = c.at2 = Math.hypot(c.p[0] - c.a[0], c.p[1] - c.a[1]) > Math.hypot(c.b[0] - c.q[0], c.b[1] - c.q[1]), m = u ? [(c.a[0] + c.p[0]) / 2, (c.a[1] + c.p[1]) / 2] : [(c.b[0] + c.q[0]) / 2, (c.b[1] + c.q[1]) / 2], name = settingsOf(r, c.i + 1).name, e2 = [c.b[0] - c.t[0] * 0.25, c.b[1] - c.t[1] * 0.25]; return `${dot(`w${c.i}`, m, 9, `Move the wall of ${esc(name)}`)}${dot(`t${c.i}`, e2, 6, `Turn the wall of ${esc(name)}`)}<g class="door">${dot(`o${c.i}`, c.c, 8, `Slide the door of ${esc(name)}`)}</g>`; }).join('');
+  return `<g class="edit">${box('seats', 'seats')}${box('stage', 'stage')}${wallsOf(r).map((s, i) => (wallsOf(r).length < 16 ? dot(`m${i}`, [(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2], 5, `Add a corner on wall ${i + 1}`) : '')).join('')}${outline(r).map((c, i) => dot(`c${i}`, c, 9, `Corner ${i + 1}`)).join('')}${doors}</g>`;
 }
 const cornersNow = () => P.room.shape || [[0, 0], [1, 0], [1, 1], [0, 1]];
 function startEdit(id, p) {
   if (/^m/.test(id)) { const i = +id.slice(1), c = cornersNow(), a = c[i], b = c[(i + 1) % c.length]; P.room.shape = [...c.slice(0, i + 1), [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], ...c.slice(i + 1)]; id = `c${i + 1}`; }
-  drag = { what: 'edit', part: id, from: p, was: /^c/.test(id) ? cornersNow() : { ...P.room[id.split(':')[0]] } }; draw();
+  drag = { what: 'edit', part: id, from: p, was: /^c/.test(id) ? cornersNow() : /^[wto]\d/.test(id) ? { ...P.room.splits[+id.slice(1)] } : { ...P.room[id.split(':')[0]] }, chord: /^[wto]\d/.test(id) ? geo(P.room).chords.find(c => c.i === +id.slice(1)) : null }; draw();
 }
 /** Moves a corner, the stage or the seats to follow the pointer. Snaps to 10 cm. */
 function moveEdit(d, p) {
   const r = P.room, snap2 = (v, size) => Math.round(v * size * 10) / 10 / size; P.preset = 'custom';
+  if (d.chord) {
+    const i = +d.part.slice(1), c = d.chord, s = { ...d.was }, dx = p.x - d.from.x, dy = p.y - d.from.y, at0 = [d.was.x * r.w, d.was.y * r.d];
+    if (d.part[0] === 'w') { const off = dx * c.n[0] + dy * c.n[1], mid = [(c.a[0] + c.b[0]) / 2, (c.a[1] + c.b[1]) / 2]; Object.assign(s, { x: snap2((mid[0] + c.n[0] * off) / r.w, r.w), y: snap2((mid[1] + c.n[1] * off) / r.d, r.d) }); }
+    else if (d.part[0] === 't') { const m = [(c.a[0] + c.b[0]) / 2, (c.a[1] + c.b[1]) / 2], raw = (Math.atan2(p.y - m[1], p.x - m[0]) * 180) / Math.PI, near = Math.round(raw / 45) * 45; Object.assign(s, { x: m[0] / r.w, y: m[1] / r.d, a: Math.abs(raw - near) < 5 ? near : Math.round(raw) }); }
+    else { const u = (p.x - c.a[0]) * c.t[0] + (p.y - c.a[1]) * c.t[1]; s.at = clamp((u - c.wide / 2 - 0.1) / Math.max(0.01, c.len - c.wide - 0.2), 0, 1); }
+    const old = r.splits, n = geo(r).cells.length; r.splits = old.map((q, k) => (k === i ? s : q)); if (geo(r).cells.length < n) r.splits = old; refresh(); return;
+  }
   if (/^c/.test(d.part)) { const i = +d.part.slice(1), next = d.was.map(c => [...c]); next[i] = [clamp(snap2(p.x / r.w, r.w), 0, 1), clamp(snap2(p.y / r.d, r.d), 0, 1)]; if (goodShape(next)) r.shape = next; }
   else { const [k, size] = d.part.split(':'), dx = (p.x - d.from.x) / r.w, dy = (p.y - d.from.y) / r.d, a = d.was; if (size) { const w = clamp(snap2(a.w + dx, r.w), 0.05, 1 - a.x), h2 = clamp(snap2(a.d - dy, r.d), 0.05, a.y + a.d); r[k] = { ...a, w, d: h2, y: a.y + a.d - h2 }; } else r[k] = { ...a, x: clamp(snap2(a.x + dx, r.w), 0, 1 - a.w), y: clamp(snap2(a.y + dy, r.d), 0, 1 - a.d) }; }
   refresh();
+}
+// Rooms made by dividing walls. `cell` is the one whose walls, floor and name the settings show.
+let cell = 0;
+const setCell = more => { if (cell) P.room.splits = P.room.splits.map((s, i) => (i === cell - 1 ? { ...s, ...more } : s)); else { const { name, ...rest } = more; Object.assign(P.room, rest, name === undefined ? {} : { label: name }); } P.preset = 'custom'; };
+function addWall() {
+  const r = P.room, g = geo(r), big = g.cells.reduce((a, c) => (c.area > a.area ? c : a)), xs = big.poly.map(p => p[0]), ys = big.poly.map(p => p[1]), tallWall = Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys), old = r.splits || [];
+  if (old.length >= MAX_ROOMS - 1) return say(`A scene can hold ${MAX_ROOMS} rooms.`);
+  const { name, ...same } = settingsOf(r, big.k); r.splits = [...old, { x: big.mid[0] / r.w, y: big.mid[1] / r.d, a: tallWall ? 90 : 0, at: 0.5, wide: 0.9, open: 1, name: `Room ${old.length + 2}`, ...same }];
+  if (geo(r).cells.length <= g.cells.length) { r.splits = old.length ? old : null; return say('That room is too small to divide.'); }
+  cell = old.length + 1; P.preset = 'custom'; if (!editing) setEdit(true); commit('A new room. Drag the wall by its large dot, turn it by the small one, and slide the door by the orange one.'); syncAudio();
+}
+function dropWall() { const s = P.room.splits.filter((_, i) => i !== cell - 1); cell = 0; newRoom({ splits: s.length ? s : null }, 'Wall removed. The two rooms are one again.'); }
+$('addWall').onclick = addWall; $('dropWall').onclick = dropWall; $('rooms').onclick = e => { const b = e.target.closest('[data-cell]'); if (b) { cell = +b.dataset.cell; refresh(); $('rooms').querySelector(`[data-cell="${cell}"]`)?.focus(); } }; $('rName').onchange = e => { setCell({ name: e.target.value.trim().slice(0, 40) }); commit(); };
+function showRooms() {
+  const r = P.room, l = r.open ? [] : cellsOf(r); if (!l.some(c => c.k === cell)) cell = 0; const many = l.length > 1; $('rooms').hidden = $('rNameBox').hidden = !many; $('doorBox').hidden = !many || !cell; $('addWall').disabled = l.length >= MAX_ROOMS;
+  $('rooms').innerHTML = l.map(c => `<button data-cell="${c.k}" aria-pressed="${c.k === cell}"><i style="background:${FLOOR[settingsOf(r, c.k).floor]}"></i>${esc(settingsOf(r, c.k).name)}</button>`).join(''); if (many && document.activeElement !== $('rName')) $('rName').value = settingsOf(r, cell).name; $('matT').hidden = !many; $('matT').textContent = many ? `${settingsOf(r, cell).name} is made of` : '';
 }
 function dropCorner(i) { const c = cornersNow().filter((_, k) => k !== i); if (goodShape(c)) newRoom({ shape: c }, 'Corner removed.'); else say('A room needs at least three corners.'); }
 
@@ -496,7 +525,7 @@ $('solid').addEventListener('keydown', e => {
 $('view').addEventListener('keydown', e => {
   const ed = e.target.dataset?.edit, way2 = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
   const nk = e.target.dataset?.node; if (nk && (way2 || e.key === 'Enter' || e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); e.stopPropagation(); const [id, is] = nk.split(':'), l = is.split(',').map(Number); if (!way2 && e.key !== 'Enter') { if (!l.every(i => isPicked(id, i))) pickNodes(id, l); remove(); return; } if (!way2 || !l.every(i => isPicked(id, i))) pickNodes(id, l, e); if (way2) { const by = e.shiftKey ? 1 : 0.1; shiftSpots(grabNodes(), way2[0] * by, way2[1] * by); commit(); } return; }
-  if (ed) { if (/^c/.test(ed) && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); e.stopPropagation(); dropCorner(+ed.slice(1)); } else if (way2) { e.preventDefault(); const by = e.shiftKey ? 1 : 0.1, n = /^m/.test(ed) ? `c${+ed.slice(1) + 1}` : ed, i = /^c/.test(n) ? +n.slice(1) : -1; startEdit(ed, { x: 0, y: 0 }); const d = drag; drag = null; moveEdit(d, i >= 0 ? { x: d.was[i][0] * P.room.w + way2[0] * by, y: d.was[i][1] * P.room.d + way2[1] * by } : { x: way2[0] * by, y: way2[1] * by }); commit(); syncAudio(); $('stage').querySelector(`[data-edit="${n}"]`)?.focus({ preventScroll: true }); } return; }
+  if (ed) { if (/^c/.test(ed) && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); e.stopPropagation(); dropCorner(+ed.slice(1)); } else if (way2) { e.preventDefault(); const by = e.shiftKey ? 1 : 0.1, n = /^m/.test(ed) ? `c${+ed.slice(1) + 1}` : ed, i = /^c/.test(n) ? +n.slice(1) : -1; startEdit(ed, { x: 0, y: 0 }); const d = drag; drag = null; if (d.chord) { const c = d.chord, o = ed[0] === 'o' ? c.c : [c.b[0] - c.t[0] * 0.25, c.b[1] - c.t[1] * 0.25], k = ed[0] === 't' ? by * 4 : by; d.from = { x: o[0], y: o[1] }; moveEdit(d, { x: o[0] + way2[0] * k, y: o[1] + way2[1] * k }); } else moveEdit(d, i >= 0 ? { x: d.was[i][0] * P.room.w + way2[0] * by, y: d.was[i][1] * P.room.d + way2[1] * by } : { x: way2[0] * by, y: way2[1] * by }); commit(); syncAudio(); $('stage').querySelector(`[data-edit="${n}"]`)?.focus({ preventScroll: true }); } return; }
   const id = e.target.dataset?.drag, k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]; if (!id || id === 'turn') return;
   if (e.key === 'Enter') return select(id);
   if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); select(id); const w = whoOf(id); w.z = clamp(w.z + (e.key === 'PageUp' ? 0.1 : -0.1), 0.2, topOf(id)); commit(); return; }
@@ -712,7 +741,7 @@ const SL = {
   cGain: [() => clipNow()?.gain, v => { clipNow().gain = v; }, pc, 1], cIn: [() => clipNow()?.fadeIn, v => { const c = clipNow(); c.fadeIn = Math.min(v, M.clipLength(c) - c.fadeOut); }, sec, 1], cOut: [() => clipNow()?.fadeOut, v => { const c = clipNow(); c.fadeOut = Math.min(v, M.clipLength(c) - c.fadeIn); }, sec, 1],
   eF: [() => pose('ear', now()).f, v => setPose('ear', { ...pose('ear', now()), f: v }), v => `${Math.round(v)}°`], eZ: [() => P.ear.z, v => { P.ear.z = v; }, m2], vol: [() => P.volume, v => { P.volume = v; }, pc],
   stH: [() => P.room.stage?.h, v => { P.room.stage = { ...P.room.stage, h: v }; P.preset = 'custom'; }, m2], seR: [() => P.room.seats?.rise, v => { P.room.seats = { ...P.room.seats, rise: v }; P.preset = 'custom'; }, v => `${Math.round(v * 100)} cm`], seF: [() => P.room.seats?.full, v => { P.room.seats = { ...P.room.seats, full: v }; P.preset = 'custom'; }, pc],
-  w: [() => P.room.w, v => rm('w', v), m1], d: [() => P.room.d, v => rm('d', v), m1], h: [() => P.room.h, v => rm('h', v), m1], furnish: [() => P.room.furnish, v => rm('furnish', v), pc],
+  w: [() => P.room.w, v => rm('w', v), m1], d: [() => P.room.d, v => rm('d', v), m1], h: [() => P.room.h, v => rm('h', v), m1], doO: [() => P.room.splits?.[cell - 1]?.open, v => setCell({ open: v }), v => (v < 0.03 ? 'shut' : v > 0.97 ? 'wide open' : pc(v))], doW: [() => P.room.splits?.[cell - 1]?.wide, v => setCell({ wide: v }), m1], furnish: [() => settingsOf(P.room, cell).furnish, v => setCell({ furnish: v }), pc],
 };
 const rm = (k, v) => { P.room[k] = v; P.preset = 'custom'; };
 for (const [id, [, put, , again]] of Object.entries(SL)) {
@@ -721,7 +750,7 @@ for (const [id, [, put, , again]] of Object.entries(SL)) {
 }
 const opts = o => Object.entries(o).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join('');
 $('preset').innerHTML = `${opts(M.PRESETS)}<option value="custom" hidden>Custom room</option>`;
-for (const id of ['walls', 'floor', 'ceiling']) { $(id).innerHTML = opts(MATERIALS); $(id).onchange = e => { rm(id, e.target.value); commit(); syncAudio(); }; }
+for (const id of ['walls', 'floor', 'ceiling']) { $(id).innerHTML = opts(MATERIALS); $(id).onchange = e => { setCell({ [id]: e.target.value }); commit(); syncAudio(); }; }
 function useRoom(r, preset) {
   if (editing && r.open) setEdit(false);
   const old = P.room, k = Math.min(r.w / old.w, r.d / old.d, 1); // keep distances unless the new room is too small
@@ -776,11 +805,11 @@ function refresh(full = false) {
   $('stays').textContent = !t ? '' : !runs.length ? 'Not in the room yet. Record a line, or bring them in at the playhead.' : runs.length === 1 && !runs[0].a && runs[0].b === Infinity ? 'In the room for the whole scene.' : `In the room ${runs.slice(0, 4).map(r => (r.b === Infinity ? `from ${f1(r.a)} to the end` : `${f1(r.a)} to ${f1(r.b)}`)).join(', ')}${runs.length > 4 ? ` and ${runs.length - 4} more times` : ''}.`;
   $('noClip').hidden = !!c; $('clipBox').hidden = !c; $('clipBox').style.display = c ? 'grid' : 'none';
   if (c) { $('cInfo').textContent = `${bank.get(c.sound)?.name || 'Clip'}. Starts at ${c.start.toFixed(1)} s and lasts ${M.clipLength(c).toFixed(1)} s.`; $('cTrack').innerHTML = P.tracks.map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join(''); $('cTrack').value = clipOf(c.id)[0].id; }
-  for (const id of ['walls', 'floor', 'ceiling']) $(id).value = P.room[id];
+  showRooms(); for (const id of ['walls', 'floor', 'ceiling']) $(id).value = settingsOf(P.room, cell)[id];
   for (const id of ['h', 'walls', 'ceiling', 'furnish']) $(id).disabled = P.room.open;
   { const r = P.room, own = r.shape ? Object.entries(SHAPES).find(([, s]) => JSON.stringify(s.shape) === JSON.stringify(r.shape))?.[0] || 'own' : 'box', n = seatsOf(r).length; $('shape').value = own; $('hasStage').checked = !!r.stage; $('hasSeats').checked = !!r.seats; $('stBox').hidden = !r.stage; $('seBox').hidden = !r.seats; $('takePlaces').hidden = !r.stage && !n; $('seN').textContent = n ? `${n} seats. Tap one to listen from it.` : 'No room for seats here. Make their area larger, or move it.'; $('legendBox').hidden = !$('clear').checked || !r.seats || r.open; $('indoor').hidden = r.open; }
   $('preset').value = P.preset; $('detail').value = P.detail;
-  const rt = acoustics(P.room).rt[1]; $('echo').textContent = P.room.open ? 'No walls, so only the ground reflects sound.' : `Sound in this room takes ${rt.toFixed(rt < 1 ? 2 : 1)} seconds to die away.`;
+  const rt = acoustics(P.room, cell).rt[1]; $('echo').textContent = P.room.open ? 'No walls, so only the ground reflects sound.' : `Sound in this room takes ${rt.toFixed(rt < 1 ? 2 : 1)} seconds to die away.`;
   $('undo').disabled = !history.length; $('redo').disabled = !future.length;
   $('dup').hidden = !c; $('del').hidden = !c && !sel.key; $('clearM').hidden = !whoOf(sel.who)?.keys.length;
   if (full) { rows(); syncAudio(false); goals(); findCues(); drawMoves(); $('mvPlaces').innerHTML = P.places?.length ? `<span class="quiet">On the map:</span>${P.places.map(p => `<button data-place="${esc(p.name)}" aria-label="Remove ${esc(p.name)} from the map">${esc(p.name)} ×</button>`).join('')}` : ''; }
@@ -828,14 +857,14 @@ addEventListener('keydown', e => {
 
 // ---------- Export, save, open ----------
 const STEP = 60; // seconds rendered at a time, so an hour-long scene never has to fit in memory at once
-const ringOf = room => Math.min(8, Math.max(...acoustics(room).rt)) + 0.1;
+const ringOf = room => Math.min(8, Math.max(...cellsOf(room).flatMap(c => acoustics(room, c.k ?? 0).rt))) + 0.1;
 /** Renders one scene as a run of [left, right] pieces. Each piece's echoes are carried into the next. */
 async function* renderScene(i, size = STEP) {
   const scene = S.scenes[i], { room } = scene, end = M.projectEnd(scene), tailN = Math.ceil(ringOf(room) * M.RATE); let carry = [new Float32Array(tailN), new Float32Array(tailN)];
   await loadSounds(i);
   for (let a = 0; a < end; a += size) {
     const b = Math.min(end, a + size), n = Math.round((b - a) * M.RATE), c = new OfflineAudioContext(2, n + tailN, M.RATE), master = c.createGain(); master.gain.value = S.volume; master.connect(c.destination);
-    const sp = createSpace(c, master, { detail: 'full' }); sp.room(room);
+    const sp = createSpace(c, master, { detail: 'full' }); sp.room(room); { const n = scene.ear.keys.length ? Math.ceil((b - a) * 40) + 1 : 1; sp.listenAlong(Array.from({ length: n }, (_, k) => { const e = poseIn(room, scene.ear, n > 1 ? a + (k / (n - 1)) * (b - a) : a); return { room, ear: e, facing: e.f }; }), b - a); }
     for (const t of scene.tracks) {
       if (!audible(t) || !speaking(t, a, b)) continue;
       const v = sp.voice(), g = c.createGain(); g.gain.value = t.gain; g.connect(v.input);
@@ -913,7 +942,10 @@ $('new').onclick = () => blank('New story. Undo brings the last one back.');
 // ---------- Moves: acting out the directions ----------
 let cueAll = [], cueSel = null, aim = null; // aim: the next click on the map says where someone goes
 const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`, wants = c => M.isMove(c.kind);
-const placeNamed = n => P.places.find(p => p.name === n);
+const placeNamed = n => {
+  const p = P.places.find(q => q.name === n); if (p) return p; const l = P.room.open ? [] : cellsOf(P.room); if (l.length < 2) return undefined;
+  const plain = s => s.toLowerCase().replace(/^(his|her|their|the)\s+/, ''), c = l.find(q => plain(settingsOf(P.room, q.k).name) === plain(n)); return c && { name: n, x: c.mid[0], y: c.mid[1] }; // a room of that name
+};
 /** Where a cue says to go, if that is already clear. */
 function spotFor(c) {
   if (c.t === null || !track(c.who)) return null;
