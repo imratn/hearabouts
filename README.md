@@ -71,7 +71,13 @@ The room fills the window, and the controls float over it. Close the settings wi
 - **3D** shows the room as a model. Drag empty space to turn it, hold Shift or use the right button to slide it, scroll or pinch to zoom, double-click to reset. Drag people across the floor, and drag the ↕ beside a name to raise or lower them, for a balcony or a stage. Thin lines show the sound's first bounce off each surface.
 - **My seat** is what you see from where you listen. Drag to turn your head.
 
-The 3D view needs WebGL2, and draws the same box-shaped room that you hear. It is not a tool for deciding how to build or treat a real room.
+The 3D view needs WebGL2, and draws the same room that you hear.
+
+## Rooms, stages and seats
+
+In **Scene**, pick a shape or press **Edit the layout** to drag the corners yourself. Echoes come off the walls you draw, people stay inside them, and a voice round a corner sounds duller and comes from the corner.
+
+Add a stage and rows of seats, then tap any seat to listen from it. People on the stage or on a raised row stand at that height. **Colour seats by how clear the voice is** shows where words are easy to follow and where echo blurs them (speech clarity, C50).
 
 ## Script layouts
 
@@ -87,9 +93,9 @@ node --test tests/*.test.mjs
 
 | File | Purpose |
 | --- | --- |
-| `engine.js` | The audio engine. Usable on its own |
+| `engine.js` | The audio engine. Usable on its own, with `rooms.js` |
 | `project.js` | The story: cast, scenes, clips, movement, script reader, recording checks, file format |
-| `rooms.js` | The outline of a room |
+| `rooms.js` | Room shapes, stages and seats |
 | `app.js` | The studio interface |
 | `view3d.js` | The 3D and seat views, drawn with WebGL2 and no libraries |
 | `capture.js` | Microphone capture, on the audio thread |
@@ -138,9 +144,11 @@ A project is one JSON file. Positions are metres, times are seconds, and each so
 - Reading directions is guesswork. Check who comes and goes before you rely on it.
 - Only the open scene and its neighbours are held in memory. Saving a project still gathers every recording into one file, which gets heavy beyond an hour or so.
 - A person cannot walk from one room to another within a scene.
-- Rooms are boxes. Furniture is one overall amount, not objects.
+- Walls are straight and upright, and ceilings are flat. Furniture is one overall amount, not objects.
+- Echoes treat the floor as flat: raised rows and stages change where people are, not how sound bounces.
+- Seat clarity is an estimate that has not been checked against measured rooms. Do not use it to decide how to build or treat a real one.
 - Moving a voice does not shift its pitch (no Doppler effect).
-- Voices radiate equally in every direction, and height does not change over time.
+- Voices radiate equally in every direction. A person's height changes only with the floor under them.
 
 ## Licence
 

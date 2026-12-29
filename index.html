@@ -51,7 +51,7 @@ header{display:flex;gap:10px;align-items:flex-start;pointer-events:none}header>*
 #cue{grid-column:1/-1;justify-self:center;text-align:center;font-size:clamp(18px,2vw,25px);line-height:1.3;font-weight:500;max-width:36ch;text-wrap:balance;max-height:4em;overflow:hidden;background:#1a0b18cc;padding:6px 16px;border-radius:14px}#cue:empty{display:none}
 #off{grid-column:1/-1;display:flex;gap:6px;align-items:center;overflow-x:auto;font-size:14px;color:#f0dcec}#off button{flex:none;min-height:32px;padding:0 10px;font-size:14px;color:#fff;background:var(--hud);border-color:transparent;border-radius:99px;display:flex;align-items:center;gap:6px}#off button::before{content:'';width:10px;height:10px;border-radius:50%;background:var(--c);box-shadow:0 0 0 1.5px #fff}
 #tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}#tags>*{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;line-height:1.2}#tags button{pointer-events:auto;touch-action:none;min-height:0;padding:3px 9px;border-radius:99px;border:2px solid var(--c);background:#fff;color:#231629;font-weight:500;translate:-50% -100%;cursor:grab;box-shadow:0 2px 8px #1407124d}#tags button[data-drag=raise]{padding:3px 8px;cursor:ns-resize}#tags button.on{background:var(--c);color:#fff}#tags button.talk{box-shadow:0 0 0 5px color-mix(in srgb,var(--c) 45%,transparent)}#tags button.left{translate:0 -50%}#tags button.right{translate:-100% -50%}#tags span{translate:-50% -100%;color:#231629;background:#ffffffd9;padding:1px 6px;border-radius:6px}
-#stage .grab{cursor:grab}#view.draw,#view.draw *{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
+#stage .grab,#stage [data-edit]{cursor:grab}#view.draw,#view.draw *{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
 </style>
 <header>
   <h1 hidden>Hearabouts</h1>
@@ -76,8 +76,9 @@ header{display:flex;gap:10px;align-items:flex-start;pointer-events:none}header>*
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .lvl{height:12px;border-radius:6px;background:var(--bg);overflow:hidden}.lvl b{display:block;height:100%;width:0;background:var(--ear)}.lvl.hot b{background:var(--hot)}
 #warn{margin:0;padding:10px 12px 10px 28px;background:light-dark(#ffe3d9,#4a2318);border-radius:8px;font-size:15px}
-#colors{display:flex;gap:6px;flex-wrap:wrap}#colors button{width:32px;min-height:32px;padding:0;border-radius:50%;border:3px solid var(--field)}#colors button[aria-pressed=true]{outline:3px solid var(--ink)}
+#colors{display:grid;grid-template-columns:repeat(8,minmax(0,34px));gap:4px}#colors button{width:100%;aspect-ratio:1;min-height:0;padding:0;border-radius:50%;border:3px solid var(--field)}#colors button[aria-pressed=true]{outline:3px solid var(--ink)}
 #moves{list-style:none;margin:0;padding:0;display:grid;gap:4px}#moves>li>button{width:100%;text-align:left;border:0;background:none;padding:6px 4px;display:grid;grid-template-columns:44px minmax(0,1fr);gap:6px;min-height:40px;align-items:start}#moves i{font-style:normal;font-variant-numeric:tabular-nums;color:var(--soft)}#moves .todo span{font-weight:700}#moves .done span,#moves .note span{color:var(--soft)}#moves .done i::after{content:' ✓'}#moves .open{background:var(--bg);border-radius:8px}#moves .open>div{padding:4px 8px 12px;display:grid;gap:10px}#mvPlaces button{min-height:32px;font-size:14px;padding:0 10px}
+[hidden]{display:none!important}.stack,.sub{display:grid;gap:12px}.sub{padding-left:28px}#legend{list-style:none;margin:6px 0;padding:0;display:grid;gap:4px}#legend li{display:flex;align-items:center;gap:8px}#legend li::before{content:'';width:16px;height:16px;border-radius:5px;background:var(--c)}#legend b{margin-left:auto;font-variant-numeric:tabular-nums}
 #goals{list-style:none;padding:0;margin:0;display:grid;gap:4px}#goals li::before{content:'○ '}#goals li.done::before{content:'● ';color:var(--hot)}
 hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 </style>
@@ -136,6 +137,16 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
     <label class="f"><span>Width <output id="wO"></output></span><input id="w" type="range" min="2" max="40" step="0.5"></label>
     <label class="f"><span>Depth <output id="dO"></output></span><input id="d" type="range" min="2" max="30" step="0.5"></label>
     <label class="f"><span>Ceiling height <output id="hO"></output></span><input id="h" type="range" min="2" max="16" step="0.1"></label>
+    <div id="indoor" class="stack"><div class="two" style="align-items:end"><label class="f">Shape<select id="shape"></select></label><button id="editRoom" aria-pressed="false">Edit the layout</button></div>
+    <label class="c"><input type="checkbox" id="hasStage">Stage</label>
+    <div id="stBox" class="sub"><label class="f"><span>Stage height <output id="stHO"></output></span><input id="stH" type="range" min="0.1" max="2" step="0.05"></label></div>
+    <label class="c"><input type="checkbox" id="hasSeats">Seating</label>
+    <div id="seBox" class="sub"><p id="seN" class="quiet"></p>
+      <label class="f"><span>Each row is higher by <output id="seRO"></output></span><input id="seR" type="range" min="0" max="0.6" step="0.01"></label>
+      <label class="f"><span>Seats taken <output id="seFO"></output></span><input id="seF" type="range" min="0" max="1" step="0.05"></label>
+      <label class="c"><input type="checkbox" id="clear">Colour seats by how clear the voice is</label>
+      <div id="legendBox" hidden><p id="legendT" class="quiet"></p><ul id="legend"></ul><p class="quiet">An estimate for speech, as if voices spread evenly in all directions. Not for deciding how to build a real room.</p></div></div>
+    <button id="takePlaces">Take your places</button></div><hr>
     <div class="two"><label class="f">Walls<select id="walls"></select></label><label class="f">Floor<select id="floor"></select></label></div>
     <label class="f">Ceiling<select id="ceiling"></select></label>
     <label class="f"><span>Furniture and people <output id="furnishO"></output></span><input id="furnish" type="range" min="0" max="1" step="0.05"></label>
@@ -168,7 +179,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 .st{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--c) 16%,transparent)}.st s{position:absolute;top:0;bottom:0;width:9px;cursor:ew-resize;touch-action:none;background:var(--c);opacity:.35}.st s:hover{opacity:1}.st s:first-child{left:0}.st s:last-child{right:0}
 .ky{position:absolute;bottom:3px;width:20px;height:18px;margin-left:-10px;min-height:0;padding:0;border:0;background:none;cursor:ew-resize;touch-action:none}.ky::after{content:'';position:absolute;left:5px;top:4px;width:10px;height:10px;transform:rotate(45deg);background:var(--bg);border:2px solid var(--c)}.ky.sel::after{background:var(--c)}
 .you .ky{bottom:8px}
-#tlShow svg{transition:rotate .2s}.shut #tlShow svg{rotate:180deg}.shut #bar{padding-block:8px}
+#bar #tlShow,#bar #tlShow:hover{position:sticky;right:0;background:var(--panel)}#tlShow svg{transition:rotate .2s}.shut #tlShow svg{rotate:180deg}.shut #bar{padding-block:8px}
 #ph{position:absolute;top:0;bottom:0;left:0;width:2px;background:var(--hot);z-index:2;pointer-events:none}
 @media(max-width:1180px){.wide{display:none}#side{width:300px}}
 @media(max-width:860px){body{gap:8px}header{flex-wrap:wrap;gap:8px}#name{width:clamp(90px,33vw,260px);font-size:17px}#name{width:calc(100vw - 262px);max-width:300px}#scenes{order:3}#back{order:4;margin-left:auto}header .gap{flex:1 0 0}#scenePick{max-width:44vw}#hud{grid-template-columns:minmax(0,1fr)}#hud>.hud{justify-self:end;grid-row:3}#say>*{font-size:14px;padding:4px 10px}#msg{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
