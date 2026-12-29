@@ -23,41 +23,88 @@ export function goodShape(s) {
   return c;
 }
 
+/** The most rooms one space can be divided into. */
+export const MAX_ROOMS = 8;
+const within2 = (poly, x, y) => { let r = false; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) r = !r; } return r; };
+/**
+ * Cuts a floor into rooms. Each dividing wall runs through a point at an angle until it meets a wall on both sides,
+ * so it can never leave a gap, and has one door. Wall i makes room i + 1. Room 0 is what is left of the first.
+ */
+function divide(corners, w, d, splits) {
+  const cells = [{ k: 0, poly: corners, tags: corners.map(() => -1) }], chords = [];
+  (splits || []).slice(0, MAX_ROOMS - 1).forEach((s, i) => {
+    const x = s.x * w, y = s.y * d, r = (s.a * Math.PI) / 180, dx = Math.cos(r), dy = Math.sin(r), at = cells.findIndex(c => within2(c.poly, x, y)); if (at < 0) return; const { poly, tags, k } = cells[at], n = poly.length; let lo = null, hi = null;
+    poly.forEach((a, m) => { const b = poly[(m + 1) % n], ex = b[0] - a[0], ey = b[1] - a[1], q = dx * ey - dy * ex; if (Math.abs(q) < 1e-9) return; const t = ((a[0] - x) * ey - (a[1] - y) * ex) / q, u = ((a[0] - x) * dy - (a[1] - y) * dx) / q; if (u < 0 || u >= 1) return; if (t < 0 && (!lo || t > lo.t)) lo = { t, m }; if (t >= 0 && (!hi || t < hi.t)) hi = { t, m }; });
+    if (!lo || !hi || lo.m === hi.m) return; const A = [x + dx * lo.t, y + dy * lo.t], B = [x + dx * hi.t, y + dy * hi.t], walk = (from, to) => { const v = [], g = []; for (let j = from; ; j = (j + 1) % n) { g.push(tags[j]); if (j === to) break; v.push(poly[(j + 1) % n]); } return [v, g]; };
+    const side = (P, Q, from, to) => { const [v, g] = walk(from, to); let pts = [P, Q, ...v], tg = [i, ...g]; const keep = pts.map((p, j) => { const q = pts[(j + 1) % pts.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-6; }); tg = tg.filter((_, j) => keep[j]); pts = pts.filter((_, j) => keep[j]); return { poly: pts, tags: tg }; };
+    const left = side(A, B, hi.m, lo.m), right = side(B, A, lo.m, hi.m); if (areaOf(left.poly) < 0.8 || areaOf(right.poly) < 0.8) return;
+    const len = hi.t - lo.t, wide = Math.min(s.wide, len - 0.2); if (wide < 0.4) return; const c = wide / 2 + 0.1 + (len - wide - 0.2) * s.at, on = v => [A[0] + dx * v, A[1] + dy * v];
+    chords.push({ i, a: A, b: B, len, t: [dx, dy], n: [-dy, dx], p: on(c - wide / 2), q: on(c + wide / 2), c: on(c), wide, open: s.open });
+    cells.splice(at, 1, { ...left, k }, { ...right, k: i + 1 });
+  });
+  return { cells: cells.sort((a, b) => a.k - b.k), chords };
+}
+
 const seen = new WeakMap();
 /** Everything worked out from a room's outline, remembered until it changes. */
 export function geo(room) {
-  const { w, d, open } = room, shape = open ? null : room.shape || null, old = seen.get(room); if (old && old.w === w && old.d === d && old.shape === shape) return old;
+  const { w, d, open } = room, shape = open ? null : room.shape || null, splits = open || !room.splits?.length ? null : room.splits, old = seen.get(room); if (old && old.w === w && old.d === d && old.shape === shape && old.splits === splits) return old;
   const c = shape ? shape.map(([u, v]) => [u * w, v * d]) : [[0, 0], [w, 0], [w, d], [0, d]], n = c.length;
   const walls = c.map((a, i) => { const b = c[(i + 1) % n], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || EPS; return { a, b, len, t: [(b[0] - a[0]) / len, (b[1] - a[1]) / len], n: [-(b[1] - a[1]) / len, (b[0] - a[0]) / len] }; });
   const turns = c.flatMap((p, i) => { const q = walls[(i + n - 1) % n], r = walls[i]; if (cross(q.a, p, r.b) >= -EPS) return []; const m = [q.n[0] + r.n[0], q.n[1] + r.n[1]], l = Math.hypot(...m) || 1; return [{ p, m: [m[0] / l, m[1] / l] }]; }); // corners that jut into the room
-  const g = { w, d, shape, corners: c, walls, turns, area: areaOf(c), around: walls.reduce((s, x) => s + x.len, 0) }; seen.set(room, g); return g;
+  const { cells, chords } = divide(c, w, d, splits), wall = (a, b) => { const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || EPS, t2 = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]; return { a, b, len, t: t2, n: [-t2[1], t2[0]], inner: true }; };
+  const solid = chords.flatMap(h => [wall(h.a, h.p), wall(h.q, h.b)]).filter(s => s.len > 0.02), inner = solid.flatMap(s => [s, wall(s.b, s.a)]);
+  for (const cell of cells) { cell.area = areaOf(cell.poly); cell.around = cell.poly.reduce((s, p, i) => { const q = cell.poly[(i + 1) % cell.poly.length]; return s + Math.hypot(q[0] - p[0], q[1] - p[1]); }, 0); cell.mid = middle(cell.poly); }
+  for (const h of chords) { const near = s => { const p = [h.c[0] + h.n[0] * s, h.c[1] + h.n[1] * s]; return cells.find(q => within2(q.poly, ...p))?.k ?? 0; }; h.sides = [near(0.1), near(-0.1)]; }
+  const g = { w, d, shape, splits, plain: !shape && !splits, cells, chords, solid, inner, corners: c, walls, turns, area: areaOf(c), around: walls.reduce((s, x) => s + x.len, 0) }; seen.set(room, g); return g;
 }
 export const outline = room => geo(room).corners;
 export const wallsOf = room => geo(room).walls;
 export function inside(room, x, y) { let r = false; for (const { a, b } of geo(room).walls) if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) r = !r; return r; }
+/** A point well inside a polygon, for names and for sending people there. */
+function middle(poly) { const xs = poly.map(p => p[0]), ys = poly.map(p => p[1]), x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, h = Math.max(...ys) - y0; let best = poly[0], far = -1; for (let i = 1; i < 14; i++) for (let j = 1; j < 14; j++) { const x = x0 + (w * i) / 14, y = y0 + (h * j) / 14; if (!within2(poly, x, y)) continue; let m = Infinity; poly.forEach((a, k) => { const b = poly[(k + 1) % poly.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || EPS, u = Math.min(1, Math.max(0, ((x - a[0]) * (b[0] - a[0]) + (y - a[1]) * (b[1] - a[1])) / l / l)); m = Math.min(m, Math.hypot(a[0] + (b[0] - a[0]) * u - x, a[1] + (b[1] - a[1]) * u - y)); }); if (m > far + 1e-6) { far = m; best = [x, y]; } } return best; }
+/** The rooms a space is divided into: { k, poly, tags, area, mid }, where k picks its settings. */
+export const cellsOf = room => geo(room).cells;
+/** Which room a spot is in. */
+export function cellAt(room, x, y) { const { cells } = geo(room); if (cells.length < 2) return 0; return cells.find(c => within2(c.poly, x, y))?.k ?? cells.reduce((a, c) => (Math.hypot(c.mid[0] - x, c.mid[1] - y) < Math.hypot(a.mid[0] - x, a.mid[1] - y) ? c : a)).k; }
+/** The settings of one of the rooms: its name and what it is made of. */
+export function settingsOf(room, k) { const s = k ? room.splits?.[k - 1] || room : room; return { name: (k ? s.name : room.label) || `Room ${k + 1}`, walls: s.walls, floor: s.floor, ceiling: s.ceiling, furnish: s.furnish }; }
+/** How much each room counts as holding a spot, as shares of 1. Only in a doorway is it more than one room. */
+export function sharesAt(room, x, y) {
+  const g = geo(room), out = Array(MAX_ROOMS).fill(0), k = cellAt(room, x, y); out[k] = 1; if (g.cells.length < 2) return out;
+  for (const h of g.chords) { const off = (x - h.c[0]) * h.n[0] + (y - h.c[1]) * h.n[1], along = (x - h.c[0]) * h.t[0] + (y - h.c[1]) * h.t[1]; if (Math.abs(off) < 0.6 && Math.abs(along) < h.wide / 2) { const u = ease(0.5 + off / 1.2); out.fill(0); out[h.sides[0]] += u; out[h.sides[1]] += 1 - u; break; } }
+  return out;
+}
+/** Doors that a straight line passes through. */
+export const doorsOn = (room, a, b) => geo(room).chords.filter(h => crosses([a.x, a.y], [b.x, b.y], h.p, h.q));
+/** Dividing walls that a straight line passes through, or null if it would leave the building. */
+export function wallsBetween(room, a, b) { const g = geo(room), p = [a.x, a.y], q = [b.x, b.y]; if (g.turns.length && (g.walls.some(s => crosses(p, q, s.a, s.b)) || !inside(room, (a.x + b.x) / 2, (a.y + b.y) / 2))) return null; return g.solid.filter(s => crosses(p, q, s.a, s.b)).length; }
 const nearest = (s, x, y) => { const u = Math.min(s.len, Math.max(0, (x - s.a[0]) * s.t[0] + (y - s.a[1]) * s.t[1])); return [s.a[0] + s.t[0] * u, s.a[1] + s.t[1] * u]; };
-const gapAt = (g, x, y) => g.walls.reduce((m, s) => { const [p, q] = nearest(s, x, y); return Math.min(m, Math.hypot(p - x, q - y)); }, Infinity);
+const gapAt = (g, x, y) => [...g.walls, ...g.solid].reduce((m, s) => { const [p, q] = nearest(s, x, y); return Math.min(m, Math.hypot(p - x, q - y)); }, Infinity);
 /** The nearest spot inside the room, at least `gap` from every wall. */
 export function keepIn(room, p, gap = 0.2) {
-  const g = geo(room), cl = (v, m) => Math.min(m - gap, Math.max(gap, v)); if (!g.shape) return { x: cl(p.x, g.w), y: cl(p.y, g.d) };
+  const g = geo(room), cl = (v, m) => Math.min(m - gap, Math.max(gap, v)); if (g.plain) return { x: cl(p.x, g.w), y: cl(p.y, g.d) };
   if (inside(room, p.x, p.y) && gapAt(g, p.x, p.y) >= gap - 1e-6) return { x: p.x, y: p.y };
   let best = null, far = Infinity; const lift = gap + 1e-4;
   const offer = (x, y) => { const d = Math.hypot(x - p.x, y - p.y); if (d < far && inside(room, x, y) && gapAt(g, x, y) >= gap - 1e-6) { far = d; best = { x, y }; } };
-  for (const s of g.walls) { const u = (p.x - s.a[0]) * s.t[0] + (p.y - s.a[1]) * s.t[1]; for (let k = -1; k <= 8; k++) { const v = k < 0 ? Math.min(s.len, Math.max(0, u)) : (s.len * k) / 8; offer(s.a[0] + s.t[0] * v + s.n[0] * lift, s.a[1] + s.t[1] * v + s.n[1] * lift); } }
+  for (const s of [...g.walls, ...g.inner]) { const u = (p.x - s.a[0]) * s.t[0] + (p.y - s.a[1]) * s.t[1]; for (let k = -1; k <= 8; k++) { const v = k < 0 ? Math.min(s.len, Math.max(0, u)) : (s.len * k) / 8; offer(s.a[0] + s.t[0] * v + s.n[0] * lift, s.a[1] + s.t[1] * v + s.n[1] * lift); } }
   for (const { p: c, m } of g.turns) offer(c[0] + m[0] * lift, c[1] + m[1] * lift);
   if (!best) for (let i = 1; i < 12; i++) for (let j = 1; j < 12; j++) offer((g.w * i) / 12, (g.d * j) / 12); // squeezed into a sharp corner
   return best || { x: g.w / 2, y: g.d / 2 };
 }
 /** Whether two spots in the room can see each other. */
 export function clear(room, a, b) {
-  const g = geo(room); if (!g.turns.length) return true; const p = [a.x, a.y], q = [b.x, b.y];
+  const g = geo(room); if (!g.turns.length && !g.solid.length) return true; const p = [a.x, a.y], q = [b.x, b.y];
+  for (const s of g.solid) if (crosses(p, q, s.a, s.b)) return false; if (!g.turns.length) return true;
   for (const s of g.walls) if (crosses(p, q, s.a, s.b)) return false;
   return inside(room, (a.x + b.x) / 2, (a.y + b.y) / 2);
 }
 /** The shortest way from a to b without going through a wall: the spots to pass, a and b included. */
 export function route(room, a, b, gap = 0.001) {
-  const g = geo(room); if (!g.turns.length || clear(room, a, b)) return [a, b];
-  const at = [a, ...g.turns.map(({ p, m }) => ({ x: p[0] + m[0] * gap, y: p[1] + m[1] * gap })), b], n = at.length, cost = Array(n).fill(Infinity), from = Array(n).fill(-1), done = Array(n).fill(false); cost[0] = 0;
+  const g = geo(room); if ((!g.turns.length && !g.solid.length) || clear(room, a, b)) return [a, b];
+  // Sound hugs the edges of a doorway. People walk through the middle.
+  const spot = (h, along, off) => ({ x: h.c[0] + h.t[0] * along + h.n[0] * off, y: h.c[1] + h.t[1] * along + h.n[1] * off }), doors = g.chords.flatMap(h => (gap < 0.1 ? [-1, 1].flatMap(s => [-0.01, 0.01].map(o => spot(h, s * (h.wide / 2 - 0.02), o))) : [spot(h, 0, -0.4), spot(h, 0, 0.4)]));
+  const at = [a, ...g.turns.map(({ p, m }) => ({ x: p[0] + m[0] * gap, y: p[1] + m[1] * gap })), ...doors, b], n = at.length, cost = Array(n).fill(Infinity), from = Array(n).fill(-1), done = Array(n).fill(false); cost[0] = 0;
   for (;;) {
     let i = -1; for (let k = 0; k < n; k++) if (!done[k] && cost[k] < Infinity && (i < 0 || cost[k] < cost[i])) i = k;
     if (i < 0) return [a, b]; if (i === n - 1) break; done[i] = true;

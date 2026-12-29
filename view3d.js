@@ -1,7 +1,7 @@
 // A small WebGL2 view of a scene: a room, people, and the sound's paths. No libraries.
 // Metres throughout, as in the engine: x right, y up the plan, z height.
 
-import { patch, seatsOf, steps, wallsOf } from './rooms.js';
+import { geo, patch, seatsOf, settingsOf, steps, wallsOf } from './rooms.js';
 
 // ---------- Vectors and matrices (column-major, z up) ----------
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -146,20 +146,33 @@ export function createView(canvas) {
     gl.viewport(0, 0, canvas.width, canvas.height); gl.depthMask(true); gl.clearColor(...state.sky, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.useProgram(prog);
     gl.uniformMatrix4fv(at.vp, false, e.vp); gl.uniform3fv(at.eye, e.eye); gl.uniform3fv(at.sky, state.sky); gl.uniform3f(at.size, w, d, h); gl.uniform1f(at.open, room.open ? 1 : 0);
     const bodies = [...state.people.filter(p => p.alpha > 0.6), ...(seat ? [] : [ear])].slice(0, 24); gl.uniform1i(at.blobs, bodies.length); if (bodies.length) gl.uniform3fv(at.blob, bodies.flatMap(p => [p.x, p.y, 0.5 + Math.max(0, p.z - 1.9) * 0.12]));
-    const walls = wallsOf(room).slice(0, 24); gl.uniform1i(at.segs, walls.length); gl.uniform4fv(at.seg, walls.flatMap(({ a, b }) => [...a, ...b]));
+    const walls = wallsOf(room).slice(0, 24), g = geo(room), edges = list => { const l = list.slice(0, 24); gl.uniform1i(at.segs, l.length); gl.uniform4fv(at.seg, l.flatMap(({ a, b }) => [...a, ...b])); }; edges(walls);
     // The room, like a model on a table: a wall that stands between us and the scene is cut down to a kerb.
     if (room.open) put('quad', place([w / 2 - 150, d / 2 - 150, 0], [300, 300, 1]), state.floor, { look: LOOK[room.floor] });
     else {
       if (!seat) put('quad', place([w / 2 - 300, d / 2 - 300, -0.2], [600, 600, 1]), state.sky, { look: 9 });
-      put('quad', place([0, 0, 0], [w, d, 1]), state.floor, { look: LOOK[room.floor], cull: true, cut: true });
-      if (seat) put('quad', [w, 0, 0, 0, 0, -d, 0, 0, 0, 0, -1, 0, 0, d, h, 1], state.ceiling, { look: LOOK[room.ceiling], cull: true, cut: true });
-      const thick = seat ? 0.05 : Math.max(0.08, Math.min(0.3, Math.max(w, d) * 0.014)), shade = rgb(state.wall).map(k => k * 0.62), cap = rgb(state.wall).map(k => k * 0.55 + 0.5);
-      for (const { a, b, n, len } of walls) {
-        const facing = (e.eye[0] - a[0]) * n[0] + (e.eye[1] - a[1]) * n[1] > 0, t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len], over = seat ? 0 : thick;
-        const slab = (z, tall, deep = thick) => [t[0] * (len + 2 * over), t[1] * (len + 2 * over), 0, 0, -n[0] * deep, -n[1] * deep, 0, 0, 0, 0, tall, 0, a[0] - t[0] * over - n[0] * 0.008, a[1] - t[1] * over - n[1] * 0.008, z, 1];
-        const face = [t[0] * len, t[1] * len, 0, 0, 0, 0, h, 0, n[0], n[1], 0, 0, a[0], a[1], 0, 1];
-        if (facing) { put('quad', face, state.wall, { look: LOOK[room.walls] }); if (!seat) { put('cube', slab(-0.2, h + 0.2 - 0.012), shade); put('cube', slab(h - 0.012, 0.03), cap, { glow: 0.5 }); } }
-        else if (!seat) { put('cube', slab(-0.2, 0.2 + thick * 0.35), shade); put('cube', slab(thick * 0.35, 0.012), cap, { glow: 0.4 }); }
+      const thick = seat ? 0.05 : Math.max(0.08, Math.min(0.3, Math.max(w, d) * 0.014)), corner = p => g.corners.some(c => Math.hypot(c[0] - p[0], c[1] - p[1]) < 1e-6), slabAt = (a, t, n, len, deep, z, tall, off = 0.008) => [t[0] * len, t[1] * len, 0, 0, -n[0] * deep, -n[1] * deep, 0, 0, 0, 0, tall, 0, a[0] - n[0] * off, a[1] - n[1] * off, z, 1];
+      const faceAt = (a, t, n, len, z, tall, off = 0) => [t[0] * len, t[1] * len, 0, 0, 0, 0, tall, 0, n[0], n[1], 0, 0, a[0] + n[0] * off, a[1] + n[1] * off, z, 1], IN = 0.05, low = seat ? h : Math.min(h, 1.15), top = seat ? h : low;
+      for (const cell of g.cells) {
+        const set = settingsOf(room, cell.k), wall = state.tone[set.walls], shade = rgb(wall).map(k => k * 0.62), cap = rgb(wall).map(k => k * 0.55 + 0.5), n0 = cell.poly.length, sides = cell.poly.map((a, i) => { const b = cell.poly[(i + 1) % n0], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-9, t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]; return { a, b, len, t, n: [-t[1], t[0]], tag: cell.tags[i] }; }); edges(sides);
+        put('quad', place([0, 0, 0], [w, d, 1]), state.tone[set.floor], { look: LOOK[set.floor], cull: true, cut: true });
+        if (seat) put('quad', [w, 0, 0, 0, 0, -d, 0, 0, 0, 0, -1, 0, 0, d, h, 1], state.tone[set.ceiling], { look: LOOK[set.ceiling], cull: true, cut: true });
+        for (const { a, b, n, t, len, tag } of sides) {
+          const facing = (e.eye[0] - a[0]) * n[0] + (e.eye[1] - a[1]) * n[1] > 0;
+          if (tag >= 0) { // a wall between rooms: the face on this side, with its doorway left open
+            if (!facing) continue; const H = g.chords.find(c => c.i === tag), along = p => Math.max(0, Math.min(len, (p[0] - a[0]) * t[0] + (p[1] - a[1]) * t[1])), [u, v2] = [along(H.p), along(H.q)].sort((x, y) => x - y), on = k => [a[0] + t[0] * k, a[1] + t[1] * k];
+            for (const [s, f] of [[0, u], [v2, len]]) if (f - s > 0.01) put('quad', faceAt(on(s), t, n, f - s, 0, top, IN), wall, { look: LOOK[set.walls] }); if (seat && h > 2.1 && v2 - u > 0.05) put('quad', faceAt(on(u), t, n, v2 - u, 2.1, h - 2.1, IN), wall, { look: LOOK[set.walls] }); continue;
+          }
+          const pre = seat || !corner(a) ? 0 : thick, post = seat || !corner(b) ? 0 : thick, from = [a[0] - t[0] * pre, a[1] - t[1] * pre], full = len + pre + post, slab = (z, tall) => slabAt(from, t, n, full, thick, z, tall);
+          if (facing) { put('quad', faceAt(a, t, n, len, 0, h), wall, { look: LOOK[set.walls] }); if (!seat) { put('cube', slab(-0.2, h + 0.2 - 0.012), shade); put('cube', slab(h - 0.012, 0.03), cap, { glow: 0.5 }); } }
+          else if (!seat) { put('cube', slab(-0.2, 0.2 + thick * 0.35), shade); put('cube', slab(thick * 0.35, 0.012), cap, { glow: 0.4 }); }
+        }
+      }
+      edges(walls); // Dividing walls have two faces and a core, and are cut low when seen from outside.
+      for (const s of g.solid) { put('cube', slabAt(s.a, s.t, s.n, s.len, IN * 2 - 0.012, 0, top - 0.01, -(IN - 0.006)), '#8f8592'); if (!seat) put('cube', slabAt(s.a, s.t, s.n, s.len, IN * 2, top - 0.01, 0.025, -IN), '#f4eef6', { glow: 0.5 }); }
+      for (const c of g.chords) {
+        if (seat && h > 2.1) put('cube', slabAt(c.p, c.t, c.n, c.wide, IN * 2 - 0.012, 2.1, h - 2.1, -(IN - 0.006)), '#8f8592');
+        const turn = (c.open * 95 * Math.PI) / 180, t = [c.t[0] * Math.cos(turn) - c.t[1] * Math.sin(turn), c.t[0] * Math.sin(turn) + c.t[1] * Math.cos(turn)], tall = seat ? 2.06 : Math.min(top, 1.12); put('cube', slabAt(c.p, t, [-t[1], t[0]], c.wide - 0.03, 0.045, 0.01, tall, -0.022), '#a8672f');
       }
     }
     if (!room.open) {

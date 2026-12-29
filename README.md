@@ -87,6 +87,12 @@ In **Scene**, pick a shape or press **Edit the layout** to drag the corners your
 
 Add a stage and rows of seats, then tap any seat to listen from it. People on the stage or on a raised row stand at that height. **Colour seats by how clear the voice is** shows where words are easy to follow and where echo blurs them (speech clarity, C50).
 
+### Several rooms
+
+**Add a wall with a door** divides a space into rooms, up to eight. Each has its own name, materials and echo. Drag the wall, turn it, or slide its door on the plan.
+
+A voice in the next room comes out of the doorway: quieter, duller, and with that room's echo behind it. Close the door and only a muffled trace gets through. People walk through doors, not walls, and "goes to the kitchen" in a script sends them to the room with that name.
+
 ## Script layouts
 
 Text without a name goes to a narrator, unless you turn that off. Check that you have the right to record a text before you publish it.
@@ -152,7 +158,7 @@ A project is one JSON file. Positions are metres, times are seconds, and each so
 - Reading directions is guesswork. Check who comes and goes before you rely on it.
 - Only the open scene and its neighbours are held in memory. Saving a project still gathers every recording into one file, which gets heavy beyond an hour or so.
 - A person cannot walk from one room to another within a scene.
-- Walls are straight and upright, and ceilings are flat. Furniture is one overall amount, not objects.
+- Walls are straight and upright, and ceilings are flat. All rooms in a scene share one ceiling height, and a door stays as it is set for the whole scene. Furniture is one overall amount, not objects.
 - Echoes treat the floor as flat: raised rows and stages change where people are, not how sound bounces.
 - Seat clarity is an estimate that has not been checked against measured rooms. Do not use it to decide how to build or treat a real one.
 - Moving a voice does not shift its pitch (no Doppler effect).

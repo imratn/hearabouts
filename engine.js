@@ -10,7 +10,7 @@
 // Units are metres and degrees. x runs right, y runs up the map, z is height.
 // A facing of 0 looks up the map; 90 looks right.
 
-import { clear, geo, route, seatsOf } from './rooms.js';
+import { MAX_ROOMS, cellAt, clear, doorsOn, geo, route, seatsOf, settingsOf, sharesAt, wallsBetween } from './rooms.js';
 
 export const SPEED = 343;
 
@@ -51,15 +51,18 @@ const PATHS = (() => {
   return list.sort((a, b) => a.order - b.order);
 })();
 
-/** Room volume, surface, reverberation time per band and tail timing. */
-export function acoustics(room) {
-  const { h } = room, { area: floor, around } = geo(room), seats = seatsOf(room).length, full = room.seats?.full || 0;
+const DOOR = 2.1; // metres tall
+/** Volume, surface, reverberation time per band and tail timing of a room, or of one of the rooms it is divided into. */
+export function acoustics(whole, k = 0) {
+  const g = geo(whole), many = g.cells.length > 1, cell = many ? g.cells.find(c => c.k === k) || g.cells[0] : g, room = many ? { ...whole, ...settingsOf(whole, cell.k) } : whole;
+  const { h } = room, { area: floor, around } = cell, list = seatsOf(whole), seats = many ? list.filter(s => cellAt(whole, s.x, s.y) === cell.k).length : list.length, full = room.seats?.full || 0;
+  const gone = many ? g.chords.reduce((n, c) => n + (c.sides.includes(cell.k) ? c.open * c.wide * Math.min(DOOR, h) : 0), 0) : 0; // what goes out of an open door does not come back
   const V = floor * h, walls = h * around, S = 2 * floor + walls;
   if (room.open) return { V, S, rt: [0, 0, 0], start: 0 };
   const rt = [0, 1, 2].map(b => {
     const soft = (room.furnish || 0) * 0.8 * floor * [0.3, 0.55, 0.6][b];
     const A = MATERIALS[room.walls].a[b] * walls + MATERIALS[room.floor].a[b] * floor
-      + MATERIALS[room.ceiling].a[b] * floor + soft + seats * (SEAT_EMPTY[b] * (1 - full) + SEAT_TAKEN[b] * full);
+      + MATERIALS[room.ceiling].a[b] * floor + soft + gone + seats * (SEAT_EMPTY[b] * (1 - full) + SEAT_TAKEN[b] * full);
     const mean = Math.min(A / S, 0.95);
     return (0.161 * V) / (-S * Math.log(1 - mean) + 4 * AIR[b] * V); // Eyring
   });
@@ -68,14 +71,19 @@ export function acoustics(room) {
 
 /** How much sound is lost bending round corners, as energy at 1 kHz and 4 kHz. `extra` is the detour in metres. */
 const bend = extra => [1000, 4000].map(f => 1 / Math.min(400, 1 + (40 * Math.max(0, extra) * f) / SPEED));
+/** The share of sound energy a door lets by when open by `open` (0 to 1), at 1 kHz and 4 kHz. A shut one still leaks. */
+const leak = open => [open + (1 - open) * 0.01, open + (1 - open) * 0.0016];
+/** What gets through a dividing wall itself: very little, and hardly any of the high notes. */
+const THROUGH = [10 ** -3.2, 10 ** -4.4];
 const soft = v => { const u = Math.min(1, Math.max(0, v)); return u * u * (3 - 2 * u); };
 /**
  * Paths in a room that is not a box. Each wall is a mirror, and a bounce counts only if it lands on the wall
  * with nothing in the way. Near a wall's end it fades, so bounces come and go without a jump as people move.
  */
 function shapedPaths({ room, voice, ear, facing }) {
-  const { walls } = geo(room), t = (facing * Math.PI) / 180, cos = Math.cos(t), sin = Math.sin(t), out = [], H = room.h;
-  const W = MATERIALS[room.walls].a, F = MATERIALS[room.floor].a, C = MATERIALS[room.ceiling].a; let d0 = 0;
+  const g = geo(room), walls = [...g.walls, ...g.inner], many = g.cells.length > 1, here = many ? settingsOf(room, cellAt(room, voice.x, voice.y)) : room, t = (facing * Math.PI) / 180, cos = Math.cos(t), sin = Math.sin(t), out = [], H = room.h;
+  const wallAt = hit => MATERIALS[many ? settingsOf(room, cellAt(room, hit.x, hit.y)).walls : room.walls].a, F = MATERIALS[here.floor].a, C = MATERIALS[here.ceiling].a; let d0 = 0;
+  const through = (...pts) => { const out = [1, 1]; if (many) for (let i = 1; i < pts.length; i++) for (const h of doorsOn(room, pts[i - 1], pts[i])) { const l = leak(h.open); out[0] *= l[0]; out[1] *= l[1]; } return out; };
   const heights = [{ k: '', z: voice.z, a: [], o: 0 }, { k: 'f', z: -voice.z, a: [F], o: 1, at: 0 }, { k: 'c', z: 2 * H - voice.z, a: [C], o: 1, at: H }, { k: 'fc', z: 2 * H + voice.z, a: [F, C], o: 2 }, { k: 'cf', z: voice.z - 2 * H, a: [C, F], o: 2 }];
   const add = (id, order, vx, vy, z, losses, weight, lost, pts) => {
     const vz = z - ear.z, dist = Math.hypot(vx, vy, vz), len = dist || 1; if (!out.length) d0 = dist;
@@ -83,12 +91,13 @@ function shapedPaths({ room, voice, ear, facing }) {
     out.push({ id, order, dist, pts, dir: dist ? [(vx * cos - vy * sin) / len, vz / len, -(vx * sin + vy * cos) / len] : [0, 0, -1], gain: (BASE * Math.sqrt(mid)) / Math.max(dist, NEAR), shelf: (mid ? 10 * Math.log10(high / mid) : 0) - 0.05 * dist, delay: Math.max(0, (dist - d0) / SPEED) });
   };
   // Straight there, or round the corners if walls are in the way.
-  const way = route(room, ear, voice), legs = way.slice(1).map((p, i) => Math.hypot(p.x - way[i].x, p.y - way[i].y)), flat = legs.reduce((a, b) => a + b, 0), lost = way.length > 2 ? bend(flat - Math.hypot(voice.x - ear.x, voice.y - ear.y)) : [1, 1];
+  const way = route(room, ear, voice), legs = way.slice(1).map((p, i) => Math.hypot(p.x - way[i].x, p.y - way[i].y)), flat = legs.reduce((a, b) => a + b, 0), doors = through(...way), lost = (way.length > 2 ? bend(flat - Math.hypot(voice.x - ear.x, voice.y - ear.y)) : [1, 1]).map((v, i) => v * doors[i]);
   const ux = (way[1].x - ear.x) / (legs[0] || 1), uy = (way[1].y - ear.y) / (legs[0] || 1); let gone = 0; const along = way.map((p, i) => { gone += i ? legs[i - 1] : 0; return [p.x, p.y, ear.z + (voice.z - ear.z) * (flat ? gone / flat : 0)]; });
   for (const h of heights) {
     let pts = h.o ? null : along; if (h.o === 1 && way.length === 2) { const p = Math.abs(ear.z - h.at), q = Math.abs(voice.z - h.at), u = p / (p + q || 1); pts = [along[0], [ear.x + (voice.x - ear.x) * u, ear.y + (voice.y - ear.y) * u, h.at], along[1]]; }
     add(`d${h.k}`, h.o, ux * flat, uy * flat, h.z, h.a, 1, lost, pts);
   }
+  if (many && way.length > 2) { const n = wallsBetween(room, ear, voice); if (n) { const d = through(ear, voice); add('t', 1, voice.x - ear.x, voice.y - ear.y, voice.z, [], 1, THROUGH.map((v, i) => v ** n * d[i]), null); } }
   const over = (s, x, y) => (x - s.a[0]) * s.n[0] + (y - s.a[1]) * s.n[1], flip = (s, p) => { const k = 2 * over(s, p.x, p.y); return { x: p.x - k * s.n[0], y: p.y - k * s.n[1] }; };
   /** Where the line from p to a mirror image meets the wall, and how fully it lands on it. */
   const land = (s, p, image) => { const a = over(s, p.x, p.y), b = over(s, image.x, image.y); if (a < 1e-6 || b > -1e-6) return null; const u = a / (a - b), x = p.x + (image.x - p.x) * u, y = p.y + (image.y - p.y) * u, k = (x - s.a[0]) * s.t[0] + (y - s.a[1]) * s.t[1], w = soft((Math.min(k, s.len - k) + 0.08) / 0.16); return w > 0.002 ? { x: x + s.n[0] * 1e-4, y: y + s.n[1] * 1e-4, w } : null; };
@@ -96,14 +105,30 @@ function shapedPaths({ room, voice, ear, facing }) {
     if (over(s, voice.x, voice.y) < 1e-6) return; const one = flip(s, voice), hit = land(s, ear, one);
     if (hit && clear(room, ear, hit) && clear(room, hit, voice)) {
       const p = Math.hypot(hit.x - ear.x, hit.y - ear.y), q = Math.hypot(voice.x - hit.x, voice.y - hit.y), pts = [along[0], [hit.x, hit.y, ear.z + ((voice.z - ear.z) * p) / (p + q || 1)], along.at(-1)];
-      for (const h of heights) if (h.o < 2) add(`${i}${h.k}`, 1 + h.o, one.x - ear.x, one.y - ear.y, h.z, [W, ...h.a], hit.w, [1, 1], h.o ? null : pts);
+      const by = through(ear, hit, voice), W = wallAt(hit); for (const h of heights) if (h.o < 2) add(`${i}${h.k}`, 1 + h.o, one.x - ear.x, one.y - ear.y, h.z, [W, ...h.a], hit.w, by, h.o ? null : pts);
     }
     walls.forEach((s2, j) => { // two walls
       if (j === i) return; const two = flip(s2, one), h2 = land(s2, ear, two); if (!h2) return; const h1 = land(s, h2, one); if (!h1) return;
-      if (clear(room, ear, h2) && clear(room, h2, h1) && clear(room, h1, voice)) add(`${i},${j}`, 2, two.x - ear.x, two.y - ear.y, voice.z, [W, W], h1.w * h2.w, [1, 1], null);
+      if (clear(room, ear, h2) && clear(room, h2, h1) && clear(room, h1, voice)) add(`${i},${j}`, 2, two.x - ear.x, two.y - ear.y, voice.z, [wallAt(h1), wallAt(h2)], h1.w * h2.w, through(ear, h2, h1, voice), null);
     });
   });
   out.shaped = true; return out;
+}
+
+/**
+ * How the echo of every room reaches the listener. In your own room it is all around you (`near`). From another
+ * it comes out of the doorway (`far`), from the direction of the door, weaker the farther and the more closed it is.
+ */
+export function echoes({ room, ear, facing = 0 }) {
+  const g = geo(room), mine = sharesAt(room, ear.x, ear.y), t = (facing * Math.PI) / 180, cos = Math.cos(t), sin = Math.sin(t); if (g.cells.length < 2) return [{ near: 1, far: 0, shelf: 0, dir: [0, 0, -1] }];
+  const own = acoustics(room, mine.indexOf(Math.max(...mine))), soak = own.rt[1] ? (0.161 * own.V) / own.rt[1] : 1e3;
+  return Array.from({ length: Math.max(...g.cells.map(c => c.k)) + 1 }, (_, k) => {
+    const out = { near: Math.sqrt(mine[k]), far: 0, shelf: 0, dir: [0, 0, -1] }; if (mine[k] > 0.999 || !g.cells.some(c => c.k === k)) return out; let best = null;
+    for (const h of g.chords) { const s = h.sides.indexOf(k); if (s < 0) continue; const o = s ? -0.05 : 0.05, to = { x: h.c[0] + h.n[0] * o, y: h.c[1] + h.n[1] * o }, way = route(room, ear, to), long = way.slice(1).reduce((n, p, i) => n + Math.hypot(p.x - way[i].x, p.y - way[i].y), 0); if (!best || long < best.long) best = { h, way, long }; }
+    if (!best) return out; let mid = 1, high = 1; best.way.slice(1).forEach((p, i) => { for (const h of doorsOn(room, best.way[i], p)) { const l = leak(h.open); mid *= l[0]; high *= l[1]; } });
+    const S = best.h.wide * Math.min(DOOR, room.h), power = Math.min(0.6, S / (8 * Math.PI * Math.max(0.5, best.long) ** 2) + S / soak), v = [best.way[1].x - ear.x, best.way[1].y - ear.y], l = Math.hypot(...v) || 1;
+    out.far = Math.sqrt(power * mid * (1 - mine[k])); out.shelf = 10 * Math.log10(high / mid); out.dir = [(v[0] * cos - v[1] * sin) / l, 0, -(v[0] * sin + v[1] * cos) / l]; return out;
+  });
 }
 
 /**
@@ -112,15 +137,15 @@ function shapedPaths({ room, voice, ear, facing }) {
  */
 export function clarity(room, voice, ear) {
   let early = 0, late = 0; const list = paths({ room, voice, ear, facing: 0 }); for (const p of list) if (p.delay <= 0.05) early += p.gain ** 2; else late += p.gain ** 2;
-  const { V, rt, start } = acoustics(room);
-  if (rt[1]) { const k = 13.8 / rt[1], all = ((BASE * Math.exp((-6.9 * list[0].dist) / SPEED / rt[1])) ** 2 * 312 * rt[1]) / V, from = 2 * start, rest = all * Math.exp(-k * Math.max(0.05, from)); late += rest; early += Math.max(0, all * Math.exp(-k * from) - rest); }
+  const from2 = sharesAt(room, voice.x, voice.y), mix = echoes({ room, ear });
+  mix.forEach((m, i) => { if (!from2[i]) return; const { V, rt, start } = acoustics(room, i), heard = from2[i] * (m.near ** 2 + m.far ** 2); if (!rt[1] || !heard) return; const k = 13.8 / rt[1], all = ((BASE * Math.exp((-6.9 * list[0].dist) / SPEED / rt[1])) ** 2 * 312 * rt[1] * heard) / V, from = 2 * start, rest = all * Math.exp(-k * Math.max(0.05, from)); late += rest; early += Math.max(0, all * Math.exp(-k * from) - rest); });
   return Math.min(40, 10 * Math.log10(early / Math.max(late, 1e-9)));
 }
 
 /** Direction, distance, delay and loss of every path from voice to listener. The first is the direct one. */
 export function paths(scene) {
   const { room, voice, ear, facing } = scene;
-  if (room.shape && !room.open) return shapedPaths(scene);
+  if ((room.shape || room.splits?.length) && !room.open) return shapedPaths(scene);
   const size = [room.w, room.d, room.h];
   const src = [voice.x, voice.y, voice.z], me = [ear.x, ear.y, ear.z];
   const t = (facing * Math.PI) / 180, cos = Math.cos(t), sin = Math.sin(t);
@@ -164,8 +189,8 @@ export function bearing(scene) {
 export function noise(seed = 1) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 /** The late reverb as two channels of shaped noise with physically set level and decay. */
-export function tail(room, rate, random = Math.random) {
-  const { V, rt, start } = acoustics(room);
+export function tail(room, rate, random = Math.random, which = 0) {
+  const { V, rt, start } = acoustics(room, which);
   const seconds = Math.min(LONGEST, Math.max(0.05, Math.max(...rt)));
   const n = Math.ceil(seconds * rate);
   const out = [new Float32Array(n), new Float32Array(n)];
@@ -206,32 +231,38 @@ export function createSpace(ctx, destination = ctx.destination, { detail = 'full
   };
   const gain = (value, to) => { const g = ctx.createGain(); g.gain.value = value; if (to) g.connect(to); return g; };
   const steady = param => { try { param.automationRate = 'k-rate'; } catch { /* fixed in some browsers */ } return param; };
-  const hall = gain(1); // every voice feeds one shared reverb
-  let conv = null, roomKey = '';
+  // Every voice feeds the shared reverb of whichever room it is in. Each reverb is then heard all around (near),
+  // or out of a doorway (far).
+  const halls = Array.from({ length: MAX_ROOMS }, () => ({ input: gain(1), key: '', conv: null, mix: null })); let roomKey = '';
 
   function room(next) {
-    const key = JSON.stringify(next);
-    if (key === roomKey) return;
-    roomKey = key;
-    const [l, r] = tail(next, ctx.sampleRate, noise());
-    const buffer = ctx.createBuffer(2, l.length, ctx.sampleRate);
-    buffer.copyToChannel(l, 0); buffer.copyToChannel(r, 1);
-    const node = ctx.createConvolver();
-    node.normalize = false; node.buffer = buffer;
-    const fade = gain(live && conv ? 0 : 1, destination);
-    hall.connect(node); node.connect(fade);
-    if (conv) {
-      const old = conv;
-      set(old.fade.gain, 0); set(fade.gain, 1);
-      setTimeout(() => { hall.disconnect(old.node); old.node.disconnect(); old.fade.disconnect(); }, 400);
-    }
-    conv = { node, fade };
+    const key = JSON.stringify(next); if (key === roomKey) return; roomKey = key; const cells = geo(next).cells;
+    halls.forEach((h, k) => {
+      const cell = cells.some(c => c.k === k); if (!cell && !h.conv) return;
+      if (!h.mix) { const input2 = gain(1), near = gain(k ? 0 : 1, destination); input2.connect(near); h.mix = { input: input2, near }; }
+      if (cells.length > 1 && !h.mix.far) { const shelf = ctx.createBiquadFilter(), far = gain(0), pan = ctx.createPanner(); shelf.type = 'highshelf'; shelf.frequency.value = 3000; pan.panningModel = 'HRTF'; pan.rolloffFactor = 0; for (const p of [shelf.gain, pan.positionX, pan.positionY, pan.positionZ]) steady(p); pan.positionZ.value = -1; h.mix.input.connect(shelf); shelf.connect(far); far.connect(pan); pan.connect(destination); Object.assign(h.mix, { shelf, far, pan }); }
+      if (cells.length < 2) { set(h.mix.near.gain, k ? 0 : 1); if (h.mix.far) set(h.mix.far.gain, 0); }
+      const { V, rt, start } = acoustics(next, k), mine = cell ? JSON.stringify([V, rt, start, next.open]) : 'none'; if (mine === h.key) return; h.key = mine; let node = null, fade = null;
+      if (cell) {
+        const random = noise(); for (let i = 0; i < k * 997; i++) random(); const [l, r] = tail(next, ctx.sampleRate, random, k), buffer = ctx.createBuffer(2, l.length, ctx.sampleRate); buffer.copyToChannel(l, 0); buffer.copyToChannel(r, 1);
+        node = ctx.createConvolver(); node.normalize = false; node.buffer = buffer; fade = gain(live && h.conv ? 0 : 1, h.mix.input); h.input.connect(node); node.connect(fade);
+      }
+      if (h.conv) { const old = h.conv; set(old.fade.gain, 0); if (fade) set(fade.gain, 1); setTimeout(() => { h.input.disconnect(old.node); old.node.disconnect(); old.fade.disconnect(); }, 400); }
+      h.conv = node && { node, fade };
+    });
   }
+  const earParams = () => halls.flatMap(h => (h.mix?.far ? [h.mix.near.gain, h.mix.far.gain, h.mix.shelf.gain, h.mix.pan.positionX, h.mix.pan.positionY, h.mix.pan.positionZ] : []));
+  const earValues = scene => { const list = echoes(scene); return halls.flatMap((h, k) => { if (!h.mix?.far) return []; const m = list[k] || { near: 0, far: 0, shelf: 0, dir: [0, 0, -1] }; return [m.near, m.far, m.shelf, ...m.dir]; }); };
+  /** Where the listener is. Only matters in a space with several rooms. */
+  function listen(scene, atOnce = false) { const p = earParams(); if (p.length) earValues(scene).forEach((v, i) => { if (atOnce) p[i].value = v; else set(p[i], v); }); }
+  const curves = (params, rows, seconds) => params.forEach((param, i) => { const curve = Float32Array.from(rows, r => r[i]); if (curve.length < 2 || curve.every(v => v === curve[0])) param.value = curve[0]; else param.setValueCurveAtTime(curve, 0, seconds); });
+  /** For file rendering: the listener at even steps across `seconds`. */
+  function listenAlong(scenes, seconds) { const p = earParams(); if (p.length) curves(p, scenes.map(earValues), seconds); }
 
   function voice({ detail: mine = detail } = {}) {
     const count = mine === 'light' ? 7 : PATHS.length;
-    const input = ctx.createGain(), wet = gain(1, hall), body = gain(1, destination);
-    input.connect(wet);
+    const input = ctx.createGain(), wets = halls.map((h, k) => gain(k ? 0 : 1, h.input)), body = gain(1, destination);
+    for (const w of wets) input.connect(w);
     const taps = PATHS.slice(0, count).map(path => {
       const delay = ctx.createDelay(1), shelf = ctx.createBiquadFilter(), g = ctx.createGain();
       shelf.type = 'highshelf'; shelf.frequency.value = 3000; g.gain.value = 0;
@@ -248,7 +279,8 @@ export function createSpace(ctx, destination = ctx.destination, { detail = 'full
     // Every value this voice needs at one moment, paired with the control it drives.
     const controls = taps.flatMap(t => [t.g.gain, t.shelf.gain, t.delay.delayTime,
       ...(t.hrtf ? [t.pan.positionX, t.pan.positionY, t.pan.positionZ] : [t.pan.pan])]);
-    controls.push(wet.gain);
+    controls.push(...wets.map(w => w.gain));
+    const sends = (scene, dist) => sharesAt(scene.room, scene.voice.x, scene.voice.y).map((s, k) => { if (!s) return 0; const rt = acoustics(scene.room, k).rt[1]; return rt ? Math.sqrt(s) * Math.exp((-6.9 * dist) / SPEED / rt) : 0; });
     // In a shaped room the bounces come and go. Each keeps its own place among the taps while it lasts, and a
     // tap is silent while it changes hands. The six strongest get full direction.
     let slots = null;
@@ -258,43 +290,39 @@ export function createSpace(ctx, destination = ctx.destination, { detail = 'full
       best(1, Math.min(7, count), rest); if (count > 7) best(7, count, rest); return turned;
     };
     let kept = null; // the last value of every control, for taps whose bounce has gone
-    const shaped = (list, rt, wait = 0) => {
+    const shaped = (list, scene, wait = 0) => {
       const turned = hand(list, wait), by = new Map(list.map(p => [p.id, p])), out = [], last = kept; let n = 0;
       taps.forEach((t, i) => {
         const p = i ? by.get(slots[i]?.id) : list[0], size = 3 + (t.hrtf ? 3 : 1), quiet = i && slots[i]?.wait > 0; if (quiet) slots[i].wait--;
         if (p && !quiet) out.push(p.gain, p.shelf, Math.min(p.delay, 1), ...(t.hrtf ? p.dir : [0.8 * p.dir[0]])); else out.push(0, ...(last ? last.slice(n + 1, n + size) : [0, 0, ...(t.hrtf ? [0, 0, -1] : [0])]));
         n += size;
       });
-      out.push(rt ? Math.exp((-6.9 * list[0].dist) / SPEED / rt) : 0); kept = out; out.turned = turned; return out;
+      out.push(...sends(scene, list[0].dist)); kept = out; out.turned = turned; return out;
     };
-    const values = (scene, rt, wait) => {
+    const values = (scene, wait) => {
       const list = paths(scene), out = [];
-      if (list.shaped) return shaped(list, rt, wait);
+      if (list.shaped) return shaped(list, scene, wait);
       taps.forEach((t, i) => {
         const p = list[i];
         out.push(p.gain, p.shelf, Math.min(p.delay, 1), ...(t.hrtf ? p.dir : [0.8 * p.dir[0]]));
       });
-      out.push(rt ? Math.exp((-6.9 * list[0].dist) / SPEED / rt) : 0);
+      out.push(...sends(scene, list[0].dist));
       return out;
     };
     return {
       input,
       /** Puts the voice where the scene says. Safe to call many times a second. */
-      place(scene, atOnce = false) { values(scene, acoustics(scene.room).rt[1], atOnce ? 0 : 4).forEach((v, i) => { if (atOnce) controls[i].value = v; else set(controls[i], v); }); },
+      place(scene, atOnce = false) { values(scene, atOnce ? 0 : 4).forEach((v, i) => { if (atOnce) controls[i].value = v; else set(controls[i], v); }); },
       /** For file rendering: scenes at even steps across `seconds`, starting at time 0. */
       automate(scenes, seconds) {
-        const rt = acoustics(scenes[0].room).rt[1], rows = scenes.map(s => values(s, rt));
+        const rows = scenes.map(s => values(s));
         const col = taps.reduce((a, t) => [...a, a.at(-1) + 3 + (t.hrtf ? 3 : 1)], [0]); rows.forEach((row, k) => { if (k) for (const i of row.turned || []) rows[k - 1][col[i]] = row[col[i]] = 0; });
-        controls.forEach((param, i) => {
-          const curve = Float32Array.from(rows, r => r[i]);
-          if (curve.length < 2 || curve.every(v => v === curve[0])) param.value = curve[0];
-          else param.setValueCurveAtTime(curve, 0, seconds);
-        });
+        curves(controls, rows, seconds);
       },
-      remove() { input.disconnect(); wet.disconnect(); setTimeout(() => body.disconnect(), 100); },
+      remove() { input.disconnect(); for (const w of wets) w.disconnect(); setTimeout(() => body.disconnect(), 100); },
     };
   }
-  return { room, voice };
+  return { room, voice, listen, listenAlong };
 }
 
 /** One voice with comparison modes, used by the listening test. */
@@ -314,7 +342,7 @@ export function createEngine(ctx, destination = ctx.destination) {
     /** @param tailToo pass false while dragging a room control, to rebuild the reverb only at the end */
     update(scene, tailToo = true) {
       if (tailToo) space.room(scene.room);
-      voice.place(scene);
+      voice.place(scene); space.listen(scene);
       const list = paths(scene), { V, rt, start } = acoustics(scene.room);
       let energy = list.reduce((e, p) => e + p.gain ** 2, 0);
       if (rt[1]) {

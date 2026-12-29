@@ -50,7 +50,7 @@ header{display:flex;gap:10px;align-items:flex-start;pointer-events:none}header>*
 #say{display:grid;gap:4px;justify-items:start}#say>*{background:var(--hud);border-radius:12px;padding:5px 12px;max-width:62ch}#msg{color:#f0dcec;font-size:15px;transition:opacity .4s}#msg.old{opacity:0}#say>:empty{display:none}#where{font-weight:700}
 #off{grid-column:1/-1;display:flex;gap:6px;align-items:center;overflow-x:auto;font-size:14px;color:#f0dcec}#off button{flex:none;min-height:32px;padding:0 10px;font-size:14px;color:#fff;background:var(--hud);border-color:transparent;border-radius:99px;display:flex;align-items:center;gap:6px}#off button::before{content:'';width:10px;height:10px;border-radius:50%;background:var(--c);box-shadow:0 0 0 1.5px #fff}
 #tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}#tags>*{position:absolute;left:0;top:0;white-space:nowrap;font-size:14px;line-height:1.2}#tags button{pointer-events:auto;touch-action:none;min-height:0;padding:3px 9px;border-radius:99px;border:2px solid var(--c);background:#fff;color:#231629;font-weight:500;translate:-50% -100%;cursor:grab;box-shadow:0 2px 8px #1407124d}#tags button[data-drag=raise]{padding:3px 8px;cursor:ns-resize}#tags button.node{translate:-50% -50%;width:15px;height:15px;padding:0;box-shadow:0 0 0 1.5px #fff9}#tags button.node::before{content:'';position:absolute;inset:-9px}#tags button.node.on{width:20px;height:20px;border-color:#fff}#tags button.on{background:var(--c);color:#fff}#tags button.talk{box-shadow:0 0 0 5px color-mix(in srgb,var(--c) 45%,transparent)}#tags button.left{translate:0 -50%}#tags button.right{translate:-100% -50%}#tags span{translate:-50% -100%;color:#231629;background:#ffffffd9;padding:1px 6px;border-radius:6px}
-#stage .grab,#stage [data-edit]{cursor:grab}#view.draw,#view.draw *{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
+#stage .grab,#stage [data-edit]{cursor:grab}#stage .door circle:last-child{fill:#e08a3c}#view.draw,#view.draw *{cursor:crosshair}#stage text{font:500 14px 'Familjen Grotesk',system-ui,sans-serif}
 </style>
 <header>
   <h1 hidden>Hearabouts</h1>
@@ -77,7 +77,7 @@ header{display:flex;gap:10px;align-items:flex-start;pointer-events:none}header>*
 #warn{margin:0;padding:10px 12px 10px 28px;background:light-dark(#ffe3d9,#4a2318);border-radius:8px;font-size:15px}
 #colors{display:grid;grid-template-columns:repeat(8,minmax(0,34px));gap:4px}#colors button{width:100%;aspect-ratio:1;min-height:0;padding:0;border-radius:50%;border:3px solid var(--field)}#colors button[aria-pressed=true]{outline:3px solid var(--ink)}
 #moves{list-style:none;margin:0;padding:0;display:grid;gap:4px}#moves>li>button{width:100%;text-align:left;border:0;background:none;padding:6px 4px;display:grid;grid-template-columns:44px minmax(0,1fr);gap:6px;min-height:40px;align-items:start}#moves i{font-style:normal;font-variant-numeric:tabular-nums;color:var(--soft)}#moves .todo span{font-weight:700}#moves .done span,#moves .note span{color:var(--soft)}#moves .done i::after{content:' ✓'}#moves .open{background:var(--bg);border-radius:8px}#moves .open>div{padding:4px 8px 12px;display:grid;gap:10px}#mvPlaces button{min-height:32px;font-size:14px;padding:0 10px}
-[hidden]{display:none!important}.stack,.sub{display:grid;gap:12px}.sub{padding-left:28px}#legend{list-style:none;margin:6px 0;padding:0;display:grid;gap:4px}#legend li{display:flex;align-items:center;gap:8px}#legend li::before{content:'';width:16px;height:16px;border-radius:5px;background:var(--c)}#legend b{margin-left:auto;font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}.stack,.sub{display:grid;gap:12px}.sub{padding-left:28px}h3{font-size:16px;margin:4px 0 0}.chips{display:flex;flex-wrap:wrap;gap:6px}.chips button{border-radius:99px;display:flex;align-items:center;gap:7px;padding:0 12px 0 9px;min-height:34px}.chips i{width:14px;height:14px;border-radius:50%;box-shadow:0 0 0 1.5px #fff}#matT{font-weight:700;margin:0}#legend{list-style:none;margin:6px 0;padding:0;display:grid;gap:4px}#legend li{display:flex;align-items:center;gap:8px}#legend li::before{content:'';width:16px;height:16px;border-radius:5px;background:var(--c)}#legend b{margin-left:auto;font-variant-numeric:tabular-nums}
 #goals{list-style:none;padding:0;margin:0;display:grid;gap:4px}#goals li::before{content:'○ '}#goals li.done::before{content:'● ';color:var(--hot)}
 hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 </style>
@@ -145,8 +145,12 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
       <label class="f"><span>Seats taken <output id="seFO"></output></span><input id="seF" type="range" min="0" max="1" step="0.05"></label>
       <label class="c"><input type="checkbox" id="clear">Colour seats by how clear the voice is</label>
       <div id="legendBox" hidden><p id="legendT" class="quiet"></p><ul id="legend"></ul><p class="quiet">An estimate for speech, as if voices spread evenly in all directions. Not for deciding how to build a real room.</p></div></div>
+    <h3>Rooms</h3><div id="rooms" class="chips" role="group" aria-label="Rooms" hidden></div>
+    <label class="f" id="rNameBox" hidden>Room name<input id="rName" type="text" maxlength="40" autocomplete="off"></label>
+    <div id="doorBox" class="stack" hidden><label class="f"><span>Door <output id="doOO"></output></span><input id="doO" type="range" min="0" max="1" step="0.05"></label><label class="f"><span>Doorway width <output id="doWO"></output></span><input id="doW" type="range" min="0.6" max="6" step="0.1"></label><button id="dropWall">Remove this wall</button></div>
+    <button id="addWall">Add a wall with a door</button>
     <button id="takePlaces">Take your places</button></div><hr>
-    <div class="two"><label class="f">Walls<select id="walls"></select></label><label class="f">Floor<select id="floor"></select></label></div>
+    <p id="matT" hidden></p><div class="two"><label class="f">Walls<select id="walls"></select></label><label class="f">Floor<select id="floor"></select></label></div>
     <label class="f">Ceiling<select id="ceiling"></select></label>
     <label class="f"><span>Furniture and people <output id="furnishO"></output></span><input id="furnish" type="range" min="0" max="1" step="0.05"></label>
     <p class="quiet" id="echo"></p>
