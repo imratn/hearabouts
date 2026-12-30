@@ -91,7 +91,7 @@ Add a stage and rows of seats, then tap any seat to listen from it. People on th
 
 **Add a wall with a door** divides a space into rooms, up to eight. Each has its own name, materials and echo. Drag the wall, turn it, or slide its door on the plan.
 
-A voice in the next room comes out of the doorway: quieter, duller, and with that room's echo behind it. Close the door and only a muffled trace gets through. People walk through doors, not walls, and "goes to the kitchen" in a script sends them to the room with that name.
+A voice in the next room comes out of the doorway: quieter, duller, and with that room's echo behind it. Close the door and only a muffled trace gets through. A door can also move during the scene: pick its room in **Scene** and press **Shut it** or **Open it** at the playhead. You hear it swing, from where it is, and the voices behind it fade or come clear. Its points sit on their own timeline row. People walk through doors, not walls, and "goes to the kitchen" in a script sends them to the room with that name.
 
 ## Script layouts
 
@@ -158,7 +158,7 @@ A project is one JSON file. Positions are metres, times are seconds, and each so
 - Reading directions is guesswork. Check who comes and goes before you rely on it.
 - Only the open scene and its neighbours are held in memory. Saving a project still gathers every recording into one file, which gets heavy beyond an hour or so.
 - A person cannot walk from one room to another within a scene.
-- Walls are straight and upright, and ceilings are flat. All rooms in a scene share one ceiling height, and a door stays as it is set for the whole scene. Furniture is one overall amount, not objects.
+- Walls are straight and upright, and ceilings are flat. All rooms in a scene share one ceiling height. While a door moves, what comes through it changes, but the length of each room's own echo stays the same. Furniture is one overall amount, not objects.
 - Echoes treat the floor as flat: raised rows and stages change where people are, not how sound bounces.
 - Seat clarity is an estimate that has not been checked against measured rooms. Do not use it to decide how to build or treat a real one.
 - Moving a voice does not shift its pitch (no Doppler effect).

@@ -145,3 +145,32 @@ export function seatsOf(room) {
   lists.set(room.seats, { key, list }); return list;
 }
 export const steps = room => { if (!room.seats?.rise || room.open) return []; const a = patch(room, room.seats), f = seatsFace(room), side = f % 180 === 0, rows = Math.floor((side ? a.d : a.w) / ROW + 0.001); return Array.from({ length: Math.min(60, rows) }, (_, r) => { const from = r * ROW, len = r === Math.min(60, rows) - 1 ? (side ? a.d : a.w) - from : ROW; return { h: r * room.seats.rise, x: side ? a.x : f === 90 ? a.x + a.w - from - len : a.x + from, y: side ? (f === 0 ? a.y + a.d - from - len : a.y + from) : a.y, w: side ? a.w : len, d: side ? len : a.d }; }).filter(s => s.h > 0); };
+
+// ---------- Doors that move ----------
+/** Seconds a door takes to swing. */
+export const SWING = 0.7;
+/** How far open a door is at time t. `moves` are { t, open }, in order; before the first it is as `open` says. */
+export function doorAt(split, t) {
+  let from = split.open, to = from, t0 = -Infinity; const at = x => (t0 === -Infinity ? to : from + (to - from) * ease((x - t0) / SWING));
+  for (const k of split.moves || []) { if (k.t > t) break; from = at(k.t); to = k.open; t0 = k.t; } return at(t);
+}
+/** What a door is, or is on its way to, at time t. */
+export const doorGoal = (split, t) => (split.moves || []).reduce((v, k) => (k.t <= t ? k.open : v), split.open);
+const later = new WeakMap(), alike = (a, b) => { const k = Object.keys(a); return k.length === Object.keys(b).length && k.every(q => a[q] === b[q]); };
+const withDoors = (room, opens, key) => { let m = later.get(room); if (!m || !alike(m.was, room)) later.set(room, (m = { was: { ...room }, at: new Map() })); if (!m.at.has(key)) { if (m.at.size > 300) m.at.clear(); m.at.set(key, { ...room, splits: room.splits.map((s, i) => ({ ...s, open: opens[i], moves: undefined })) }); } return m.at.get(key); };
+const still = room => room.open || !room.splits?.some(s => s.moves?.length);
+/** The room as it is at time t, with its doors where they are then. */
+export function roomAt(room, t) { if (still(room)) return room; const o = room.splits.map(s => Math.round(doorAt(s, t) * 50) / 50); return withDoors(room, o, o.join()); }
+/** The room to work out the length of its echo from: one steady value while doors come and go. */
+export function restRoom(room) { if (still(room)) return room; const o = room.splits.map(s => { const l = [s.open, ...(s.moves || []).map(k => k.open)]; return l.reduce((x, y) => x + y, 0) / l.length; }); return withDoors(room, o, `rest${o.join()}`); }
+/** Whether any door moves between two times. */
+export const doorsMove = (room, from, to) => !still(room) && room.splits.some(s => s.moves?.some(k => k.t < to && k.t + SWING > from));
+/** Opens or shuts door i at time t. */
+export function moveDoor(room, i, t, open) { const s = room.splits[i], moves = [...(s.moves || []).filter(k => Math.abs(k.t - t) > 0.05), { t: Math.max(0, t), open }].sort((x, y) => x.t - y.t); return { ...room, splits: room.splits.map((q, k) => (k === i ? { ...q, moves } : q)) }; }
+const said = new WeakMap();
+/** Doors as things that make a sound: { id, i, x, y, z, clips }, one clip for each time the door moves. */
+export function doorVoices(room) {
+  if (still(room)) return []; const old = said.get(room.splits); if (old && old.w === room.w && old.d === room.d && old.shape === room.shape) return old.list;
+  const list = geo(room).chords.flatMap(c => { const s = room.splits[c.i]; if (!s.moves?.length || s.quiet) return []; let was = s.open; const clips = s.moves.flatMap((k, n) => { const kind = k.open < was - 0.02 ? (k.open < 0.03 ? 'shut' : 'creak') : k.open > was + 0.02 ? (was < 0.03 ? 'open' : 'creak') : null; was = k.open; return kind ? [{ id: `door:${c.i}:${n}`, sound: `door:${kind}`, start: k.t, in: 0, out: 1.3, gain: 1, fadeIn: 0, fadeOut: 0.05 }] : []; }); return [{ id: `door:${c.i}`, i: c.i, x: c.c[0], y: c.c[1], z: 1, f: 0, keys: [], gain: 0.7, clips }]; });
+  said.set(room.splits, { w: room.w, d: room.d, shape: room.shape, list }); return list;
+}

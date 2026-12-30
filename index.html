@@ -147,7 +147,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
       <div id="legendBox" hidden><p id="legendT" class="quiet"></p><ul id="legend"></ul><p class="quiet">An estimate for speech, as if voices spread evenly in all directions. Not for deciding how to build a real room.</p></div></div>
     <h3>Rooms</h3><div id="rooms" class="chips" role="group" aria-label="Rooms" hidden></div>
     <label class="f" id="rNameBox" hidden>Room name<input id="rName" type="text" maxlength="40" autocomplete="off"></label>
-    <div id="doorBox" class="stack" hidden><label class="f"><span>Door <output id="doOO"></output></span><input id="doO" type="range" min="0" max="1" step="0.05"></label><label class="f"><span>Doorway width <output id="doWO"></output></span><input id="doW" type="range" min="0.6" max="6" step="0.1"></label><button id="dropWall">Remove this wall</button></div>
+    <div id="doorBox" class="stack" hidden><label class="f"><span>Door at the start <output id="doOO"></output></span><input id="doO" type="range" min="0" max="1" step="0.05"></label><label class="f"><span>Doorway width <output id="doWO"></output></span><input id="doW" type="range" min="0.6" max="6" step="0.1"></label><button id="doNow"></button><label class="c"><input type="checkbox" id="doS" checked>Hear the door move</label><button id="dropWall">Remove this wall</button></div>
     <button id="addWall">Add a wall with a door</button>
     <button id="takePlaces">Take your places</button></div><hr>
     <p id="matT" hidden></p><div class="two"><label class="f">Walls<select id="walls"></select></label><label class="f">Floor<select id="floor"></select></label></div>
@@ -182,7 +182,7 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:2px 0}
 .qm{position:absolute;bottom:0;width:16px;height:16px;min-height:0;margin-left:-8px;padding:0;border:0;background:none;z-index:1}.qm::after{content:'';position:absolute;left:3px;bottom:0;border:5px solid transparent;border-top:9px solid var(--hot);border-bottom:0}.qm.done::after{border-top-color:var(--line)}
 .st{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--c) 16%,transparent)}.st s{position:absolute;top:0;bottom:0;width:9px;cursor:ew-resize;touch-action:none;background:var(--c);opacity:.35}.st s:hover{opacity:1}.st s:first-child{left:0}.st s:last-child{right:0}
 .ky{position:absolute;bottom:3px;width:20px;height:18px;margin-left:-10px;min-height:0;padding:0;border:0;background:none;cursor:ew-resize;touch-action:none}.ky::after{content:'';position:absolute;left:5px;top:4px;width:10px;height:10px;transform:rotate(45deg);background:var(--bg);border:2px solid var(--c)}.ky.sel::after{background:var(--c)}
-.you .ky{bottom:8px}
+.you .ky{bottom:8px}.door .op{position:absolute;top:5px;bottom:5px;border-radius:4px;background:light-dark(#e0a06266,#a8672f88);pointer-events:none}.door .hd{border-left-color:#a8672f}
 #bar #tlShow,#bar #tlShow:hover{position:sticky;right:0;background:var(--panel)}#tlShow svg{transition:rotate .2s}.shut #tlShow svg{rotate:180deg}.shut #bar{padding-block:8px}
 #ph{position:absolute;top:0;bottom:0;left:0;width:2px;background:var(--hot);z-index:2;pointer-events:none}
 @media(max-width:1180px){.wide{display:none}#side{width:300px}}
